@@ -1,0 +1,10 @@
+string id
+geometry_msgs/Point position
+geometry_msgs/Vector3 velocity
+float32 battery
+string role
+string health
+string current_task
+string[] neighbors
+string[] connectivity_path
+float32 flight_time_remaining

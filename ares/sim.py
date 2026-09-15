@@ -23,14 +23,18 @@ CHARGE_RATE_PCT_PER_S = 0.4
 
 
 class Simulator:
-    def __init__(self, scenario: Scenario):
+    def __init__(self, scenario: Scenario, task_allocator=None, relay_allocator=None):
+        """`task_allocator`/`relay_allocator` default to the proposed
+        dynamic, communication-aware policies. Pass alternate
+        implementations (see `ares.baselines`) to run the Baseline A/B/C
+        comparisons from section 31 without duplicating the simulator."""
         self.scenario = scenario
         self.rng = random.Random(scenario.seed)
         self.state = self._init_state()
         self.log = EventLog()
         self.metrics = MetricsEngine()
-        self.task_allocator = GreedyPriorityAllocator()
-        self.relay_allocator = GraphRelayAllocator()
+        self.task_allocator = task_allocator or GreedyPriorityAllocator()
+        self.relay_allocator = relay_allocator or GraphRelayAllocator()
         self.fault_detector = FaultDetector()
         self.recovery_planner = RecoveryPlanner()
         self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max)

@@ -96,7 +96,7 @@ class MetricsEngine:
             "mean_reconfiguration_time_s": (
                 sum(recovery.tracker.recovery_times) / len(recovery.tracker.recovery_times)
                 if recovery.tracker.recovery_times
-                else 0.0
+                else None  # None means no recovery ever completed, not "instant" - never treat as 0
             ),
             "successful_recoveries": recovery.tracker.recoveries_completed,
         }
@@ -140,8 +140,13 @@ def overall_score(mission: dict, comm: dict, autonomy: dict, safety: dict) -> di
     mission_score = 0.5 * mission["mission_completion_rate"] + 0.5 * mission["priority_weighted_score"]
     comm_score = 0.5 * comm["packet_delivery_ratio"] + 0.5 * comm["connectivity_availability"]
     autonomy_score = min(1.0, autonomy["successful_recoveries"] * 0.2 + 0.3)
-    recovery_penalty = min(1.0, autonomy["mean_reconfiguration_time_s"] / 60.0)
-    recovery_score = max(0.0, 1.0 - recovery_penalty)
+    mean_reconfig = autonomy["mean_reconfiguration_time_s"]
+    if mean_reconfig is None:
+        # never recovered at all is worse than any measured slow recovery
+        recovery_score = 0.0
+    else:
+        recovery_penalty = min(1.0, mean_reconfig / 60.0)
+        recovery_score = max(0.0, 1.0 - recovery_penalty)
     safety_score = max(
         0.0,
         1.0

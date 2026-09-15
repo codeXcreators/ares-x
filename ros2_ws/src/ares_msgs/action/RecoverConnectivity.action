@@ -1,0 +1,7 @@
+string trigger_uav_id
+string reason
+---
+bool success
+float32 recovery_time_s
+---
+string current_network_state

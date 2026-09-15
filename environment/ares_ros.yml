@@ -1,0 +1,12 @@
+name: ares_ros
+channels:
+  - robostack-jazzy
+  - conda-forge
+dependencies:
+  - ros-jazzy-ros-base
+  - compilers
+  - cmake
+  - pkg-config
+  - make
+  - ninja
+  - colcon-common-extensions

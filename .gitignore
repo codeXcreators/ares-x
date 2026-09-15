@@ -6,3 +6,9 @@ results/processed/*
 !results/raw/.gitkeep
 !results/processed/.gitkeep
 .pytest_cache/
+
+# heavy external checkouts / build artifacts - not part of this repo's source
+px4_workspace/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/

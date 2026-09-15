@@ -1,0 +1,6 @@
+geometry_msgs/Point home_position
+---
+bool success
+float32 battery_on_arrival
+---
+float32 distance_remaining_m
