@@ -1,0 +1,233 @@
+"""Simulator: the event-driven loop tying every module together (sections
+15-17, 37). This is simulator-agnostic autonomy logic driving a lightweight
+kinematic UAV model; a PX4/Gazebo adapter can later replace just the
+movement/telemetry layer without touching allocator/relay/recovery/safety.
+"""
+from __future__ import annotations
+
+import math
+import random
+
+from .scenario import Scenario
+from .state import SwarmState, UAVState, PoI, PoIStatus, Role, Health, dist
+from .network import build_links, compute_connectivity, update_network_state
+from .allocator import GreedyPriorityAllocator
+from .relay import GraphRelayAllocator
+from .recovery import FaultDetector, RecoveryPlanner
+from .safety import SafetySupervisor
+from .metrics import MetricsEngine
+from .eventlog import EventLog
+
+POI_ARRIVAL_RADIUS_M = 5.0
+CHARGE_RATE_PCT_PER_S = 0.4
+
+
+class Simulator:
+    def __init__(self, scenario: Scenario):
+        self.scenario = scenario
+        self.rng = random.Random(scenario.seed)
+        self.state = self._init_state()
+        self.log = EventLog()
+        self.metrics = MetricsEngine()
+        self.task_allocator = GreedyPriorityAllocator()
+        self.relay_allocator = GraphRelayAllocator()
+        self.fault_detector = FaultDetector()
+        self.recovery_planner = RecoveryPlanner()
+        self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max)
+        self._events_processed = 0
+        self.battery_reserve_violations = 0
+
+    def _init_state(self) -> SwarmState:
+        sc = self.scenario
+        state = SwarmState(time=0.0, gcs_position=list(sc.gcs_position))
+
+        for i in range(sc.uav_count):
+            angle = 2 * math.pi * i / sc.uav_count
+            spread = 15.0
+            pos = [
+                sc.gcs_position[0] + spread * math.cos(angle),
+                sc.gcs_position[1] + spread * math.sin(angle),
+                sc.gcs_position[2] + 30.0,
+            ]
+            uid = f"uav_{i+1:02d}"
+            state.uavs[uid] = UAVState(
+                id=uid,
+                position=pos,
+                home_position=list(sc.home_position),
+                battery=sc.battery_percent,
+                role=Role.IDLE,
+                max_speed=sc.max_speed_mps,
+                comm_range=sc.comm_range_m,
+            )
+
+        for p in sc.pois:
+            state.pois[p.id] = PoI(
+                id=p.id,
+                position=list(p.position),
+                priority=p.priority,
+                required_data=list(p.required_data),
+                deadline=p.deadline,
+                risk=p.risk,
+            )
+
+        return state
+
+    # ---- event injection -------------------------------------------------
+
+    def _process_events(self) -> None:
+        sc = self.scenario
+        t = self.state.time
+        while self._events_processed < len(sc.events) and sc.events[self._events_processed].time <= t:
+            ev = sc.events[self._events_processed]
+            self._apply_event(ev)
+            self._events_processed += 1
+
+    def _apply_event(self, ev) -> None:
+        state = self.state
+        if ev.type == "UAV_FAILURE":
+            uav = state.uavs.get(ev.data["uav_id"])
+            if uav:
+                uav.health = Health.FAILED
+                self.log.emit(
+                    state.time, "UAV_FAILURE_DETECTED", source=uav.id,
+                    trigger="scenario_event", old_state=Health.OK.value,
+                    new_state=Health.FAILED.value, reason="injected hard failure",
+                )
+
+        elif ev.type == "LINK_DEGRADATION":
+            a, b = ev.data["link"]
+            key = tuple(sorted((a, b)))
+            state.degraded_links[key] = {
+                "packet_loss": ev.data["packet_loss"],
+                "expire_time": state.time + ev.data.get("duration", 60.0),
+            }
+            self.log.emit(
+                state.time, "LINK_DEGRADED", source=f"{a},{b}",
+                trigger="scenario_event", old_state="nominal", new_state="degraded",
+                reason=f"packet_loss={ev.data['packet_loss']}",
+            )
+
+        elif ev.type == "NEW_PRIORITY_POI":
+            pid = ev.data["poi_id"]
+            state.pois[pid] = PoI(
+                id=pid,
+                position=list(ev.data["position"]),
+                priority=ev.data["priority"],
+                required_data=ev.data.get("required_data", ["imagery"]),
+                deadline=ev.data.get("deadline", state.time + 120),
+                risk=ev.data.get("risk", 0.3),
+            )
+            self.log.emit(
+                state.time, "PRIORITY_ESCALATED", source=pid,
+                trigger="scenario_event", old_state="none", new_state="UNVISITED",
+                reason=f"new PoI injected with priority={ev.data['priority']}",
+            )
+
+        elif ev.type == "UAV_RETURN":
+            uav = state.uavs.get(ev.data["uav_id"])
+            if uav and uav.alive:
+                old = uav.role
+                uav.role = Role.RETURN_TO_BASE
+                uav.current_task = None
+                uav.target = list(uav.home_position)
+                self.log.emit(
+                    state.time, "RETURN_TO_BASE", source=uav.id,
+                    trigger="scenario_event", old_state=old.value,
+                    new_state=Role.RETURN_TO_BASE.value, reason="scheduled recall",
+                )
+
+    def _expire_degraded_links(self) -> None:
+        t = self.state.time
+        expired = [k for k, v in self.state.degraded_links.items() if v["expire_time"] <= t]
+        for k in expired:
+            del self.state.degraded_links[k]
+
+    # ---- kinematics / energy ----------------------------------------------
+
+    def _move(self, dt: float) -> None:
+        for u in self.state.alive_uavs():
+            if not u.target:
+                continue
+            d = dist(u.position, u.target)
+            step = min(u.max_speed * dt, d)
+            if d < 1e-6:
+                continue
+            direction = [(t - p) / d for p, t in zip(u.position, u.target)]
+            u.position = [p + direction[i] * step for i, p in enumerate(u.position)]
+
+            if dist(u.position, u.target) < POI_ARRIVAL_RADIUS_M:
+                self._on_arrival(u)
+
+    def _on_arrival(self, u: UAVState) -> None:
+        state = self.state
+        if u.role == Role.RETURN_TO_BASE:
+            u.role = Role.CHARGING
+            u.target = None
+        elif u.current_task and u.current_task in state.pois:
+            poi = state.pois[u.current_task]
+            if poi.status != PoIStatus.COMPLETE:
+                poi.status = PoIStatus.COMPLETE
+                poi.completed_at = state.time
+                self.log.emit(
+                    state.time, "TASK_ASSIGNMENT", source=u.id,
+                    trigger="arrival", old_state=PoIStatus.ASSIGNED.value,
+                    new_state=PoIStatus.COMPLETE.value, reason=f"survey of {poi.id} complete",
+                )
+            u.role = Role.IDLE
+            u.current_task = None
+            u.target = None
+
+    def _update_energy(self, dt: float) -> None:
+        sc = self.scenario
+        for u in self.state.alive_uavs():
+            if u.role == Role.CHARGING:
+                u.battery = min(100.0, u.battery + CHARGE_RATE_PCT_PER_S * dt)
+                if u.battery >= 100.0:
+                    u.role = Role.IDLE
+            else:
+                rate = sc.battery_drain_rate
+                if u.role in (Role.RELAY, Role.SURVEY_RELAY_HYBRID, Role.BACKUP_RELAY):
+                    rate += sc.battery_drain_rate_relay_bonus
+                u.battery = max(0.0, u.battery - rate * dt)
+
+    # ---- main loop ----------------------------------------------------
+
+    def run(self) -> dict:
+        sc = self.scenario
+        dt = sc.dt_seconds
+        steps = int(sc.duration_seconds / dt)
+
+        for _ in range(steps):
+            self._process_events()
+            self._expire_degraded_links()
+            self._move(dt)
+            self._update_energy(dt)
+
+            self.safety.enforce_geofence(self.state, self.log)
+            self.safety.check_separation(self.state, self.log)
+
+            build_links(self.state)
+            compute_connectivity(self.state)
+            update_network_state(self.state)
+
+            self.fault_detector.detect(self.state, self.log)
+            self.recovery_planner.update(self.state, dt, self.log)
+
+            before_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
+            self.safety.enforce_battery_reserve(self.state, sc.battery_reserve_pct, self.log)
+            after_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
+            self.battery_reserve_violations += max(0, after_rtb - before_rtb)
+
+            self.task_allocator.assign(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
+            self.relay_allocator.allocate(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
+
+            self.metrics.record_step(self.state)
+            self.state.time += dt
+
+        return self.metrics.summarize(
+            self.state,
+            self.recovery_planner,
+            dt,
+            0.0,
+            self.battery_reserve_violations,
+        )

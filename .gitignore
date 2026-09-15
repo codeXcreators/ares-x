@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+results/raw/*
+results/processed/*
+!results/raw/.gitkeep
+!results/processed/.gitkeep
+.pytest_cache/

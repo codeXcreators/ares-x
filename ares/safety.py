@@ -1,0 +1,90 @@
+"""Deterministic safety supervisor - higher priority than mission optimization
+(section 13). Nothing in allocator/relay/recovery is allowed to bypass this."""
+from __future__ import annotations
+
+from .state import SwarmState, Role, dist
+from .eventlog import EventLog
+
+COLLISION_DISTANCE_M = 3.0
+MIN_SAFE_SEPARATION_M = 8.0
+
+
+class SafetySupervisor:
+    def __init__(self, geofence_min: list[float], geofence_max: list[float]):
+        self.geofence_min = geofence_min
+        self.geofence_max = geofence_max
+
+    def enforce_geofence(self, state: SwarmState, log: EventLog) -> None:
+        for u in state.alive_uavs():
+            clamped = list(u.position)
+            violated = False
+            for i in range(3):
+                if clamped[i] < self.geofence_min[i]:
+                    clamped[i] = self.geofence_min[i]
+                    violated = True
+                elif clamped[i] > self.geofence_max[i]:
+                    clamped[i] = self.geofence_max[i]
+                    violated = True
+            if violated:
+                state.geofence_violations += 1
+                u.position = clamped
+                log.emit(
+                    state.time,
+                    "SAFETY_OVERRIDE",
+                    source=u.id,
+                    trigger="geofence",
+                    old_state="out_of_bounds",
+                    new_state="clamped",
+                    reason="position clamped to geofence boundary",
+                )
+
+    def check_separation(self, state: SwarmState, log: EventLog) -> None:
+        alive = state.alive_uavs()
+        for i, a in enumerate(alive):
+            for b in alive[i + 1 :]:
+                d = dist(a.position, b.position)
+                if d < state.min_separation_observed:
+                    state.min_separation_observed = d
+                if d < COLLISION_DISTANCE_M:
+                    state.collisions += 1
+                    log.emit(
+                        state.time,
+                        "SAFETY_OVERRIDE",
+                        source=f"{a.id},{b.id}",
+                        trigger="min_separation",
+                        old_state="proximity_violation",
+                        new_state="collision_recorded",
+                        reason=f"separation {d:.2f}m < {COLLISION_DISTANCE_M}m",
+                    )
+                elif d < MIN_SAFE_SEPARATION_M:
+                    # push apart along the line joining them, split evenly
+                    dx = [bi - ai for ai, bi in zip(a.position, b.position)]
+                    norm = max(d, 1e-6)
+                    push = (MIN_SAFE_SEPARATION_M - d) / 2.0
+                    a.position = [
+                        ai - push * (dxi / norm) for ai, dxi in zip(a.position, dx)
+                    ]
+                    b.position = [
+                        bi + push * (dxi / norm) for bi, dxi in zip(b.position, dx)
+                    ]
+
+    def enforce_battery_reserve(
+        self, state: SwarmState, reserve_pct: float, log: EventLog
+    ) -> None:
+        for u in state.alive_uavs():
+            if u.role == Role.RETURN_TO_BASE:
+                continue
+            if u.battery <= reserve_pct:
+                old_role = u.role
+                u.role = Role.RETURN_TO_BASE
+                u.current_task = None
+                u.target = u.home_position
+                log.emit(
+                    state.time,
+                    "RETURN_TO_BASE",
+                    source=u.id,
+                    trigger="battery_reserve",
+                    old_state=old_role.value,
+                    new_state=Role.RETURN_TO_BASE.value,
+                    reason=f"battery {u.battery:.1f}% <= reserve {reserve_pct}%",
+                )
