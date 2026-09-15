@@ -122,22 +122,32 @@ all. This is the central, unambiguous finding: **communication-aware,
 adaptive relay placement is necessary, not merely helpful.**
 
 The resilience-map's specific contribution went through an honest
-correction during development: an initial pass across all four scenarios
-found it winning inconsistently against plain graph-based repair, which
-led to discovering two real defects — the connectivity-gain term was
-rewarding relays for parking near idle standby UAVs instead of the
-disconnected task UAV, and multi-hop chains had no gradient pulling them
-toward their actual destination, causing them to collapse near the
-starting anchor. After fixing both (see `docs/experiments.md`'s "Bugs
-found and fixed"), the proposed policy dominates plain graph-based repair
-on packet delivery ratio, connectivity availability, recovery time, and
-collision count across the full scenario set. Its one remaining weakness
-is real and specific, not hidden: relay commitment is currently unbounded,
-so on the `outage` scenario it commits every UAV to relay duty and misses
-a late-arriving priority PoI that a less aggressive policy happened to
-have a spare UAV for — a concrete, scoped item for Stage 2 (bound relay
-commitment or let task allocation reclaim a staged backup relay).
-Full numbers and per-scenario breakdown: `docs/experiments.md`.
+correction during development. An initial pass across all four hand-built
+scenarios found it winning inconsistently against plain graph-based
+repair, which led to discovering and fixing four real defects — a
+connectivity-scoring bug that rewarded relays for parking near idle
+standby UAVs, a missing gradient that collapsed multi-hop chains back
+toward their anchor, and two relay-coordination bugs (target collisions
+and cascading rescue-relay dispatch) that randomized-geometry stress
+testing surfaced as 500+ collisions in a single run — full account in
+`docs/experiments.md`'s "Bugs found and fixed."
+
+After those fixes, the proposed policy clearly wins on all four hand-built
+scenarios (mission completion, PDR, connectivity, recovery time, zero
+collisions). But a hand-built scenario set is small and hand-picked, so we
+built a second check: `ares/scenario_generator.py` produces genuinely
+randomized topologies per seed, and `scripts/statistical_analysis.py` runs
+a paired bootstrap CI and permutation test rather than trusting a raw mean
+across a few seeds. **Across 40 randomized seeds, only packet delivery
+ratio holds up as a statistically significant improvement (+3.6 points,
+p=0.001); connectivity availability's apparent gain (+2.3 points) has a
+confidence interval that comfortably includes zero (p=0.33), and mission
+completion, collisions, and overall score show no significant
+difference.** This is reported as the honest headline finding, not
+softened: the resilience map's benefit is real but narrower than the
+fixed-scenario table alone would suggest, and claiming a general
+connectivity improvement is not something this evidence supports yet.
+Full numbers: `docs/experiments.md`.
 
 ## 7. Simulation Stack and What Remains
 

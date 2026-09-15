@@ -164,17 +164,60 @@ PoI, remains a real Stage 2 item.
    specific, still-present cost in mission completion on dense randomized
    layouts due to unbounded relay commitment.
 
+## Statistical significance testing (`scripts/statistical_analysis.py`)
+
+A bare mean across a handful of seeds doesn't support a claim like
+"proposed beats baseline_C." `scripts/statistical_analysis.py` runs a
+paired bootstrap confidence interval and a paired permutation test (paired
+because every policy runs on the *same* scenario/seed, not independent
+samples) on a `comparison.csv` from `run_batch_experiment.py --generated N`.
+
+```bash
+python scripts/run_batch_experiment.py --generated 40 --seeds $(seq 1 40) \
+    --policies baseline_C proposed --out-dir results/processed/generated_stats
+python scripts/statistical_analysis.py results/processed/generated_stats/comparison.csv
+```
+
+**Result across 40 randomized seeds — and this substantially changes the
+headline claim above:**
+
+| metric | mean(baseline_C) | mean(proposed) | diff | 95% CI | p-value |
+|---|---:|---:|---:|---:|---:|
+| mission_completion_rate | 0.983 | 0.982 | -0.002 | [-0.021, +0.017] | 1.00 |
+| **packet_delivery_ratio** | 0.599 | 0.634 | **+0.036** | **[+0.018, +0.054]** | **0.001** |
+| connectivity_availability | 0.672 | 0.695 | +0.023 | [-0.021, +0.068] | 0.33 |
+| collision_count | 0.125 | 0.175 | +0.050 | [-0.100, +0.250] | 0.87 |
+| overall_score | 0.715 | 0.704 | -0.011 | [-0.032, +0.008] | 0.30 |
+
+**Only `packet_delivery_ratio` is statistically distinguishable from noise.**
+Connectivity availability looked like a clear win in the raw means (67.2%
+vs. 69.5%), but its confidence interval comfortably includes zero (p=0.33)
+- across the natural seed-to-seed variance of randomized topologies, that
+difference is not something you could bet on repeating. Mission
+completion, collisions, and overall score show no significant difference
+at all on this sample.
+
+**This materially changes the honest claim this project can make.** The
+4-fixed-scenario table above supports "proposed clearly wins on those four
+specific hand-built layouts" - true, and still worth reporting, but it's a
+much narrower claim than "the resilience map improves connectivity," which
+this statistical test does not support at n=40. The one contribution that
+does hold up under proper testing is packet delivery ratio - worth leading
+with in the technical proposal instead of the broader (and, it turns out,
+statistically unsupported) connectivity claim.
+
 ## Suggested next experiments (not yet run)
 
-- Statistical significance testing: bootstrap confidence intervals or a
-  paired test across the 30 generated seeds, to state "proposed beats
-  baseline_C on connectivity availability" with a p-value/CI instead of a
-  point estimate.
+- Increase n well beyond 40 (bootstrap CIs on `connectivity_availability`
+  are still wide) to check whether the trend firms up or stays a wash -
+  don't assume 40 seeds settled the question either way.
 - Bound relay commitment (cap the fraction of UAVs allowed on relay duty,
-  or let task allocation reclaim a `BACKUP_RELAY`) and re-measure the
-  randomized-sweep mission completion gap.
+  or let task allocation reclaim a `BACKUP_RELAY`) and re-test whether that
+  moves connectivity_availability's confidence interval off of straddling
+  zero.
 - Re-tune `config/planner.yaml`'s resilience weights against the
-  randomized scenario distribution rather than the single `baseline`
-  geometry they were originally picked against.
+  randomized scenario distribution (with the statistical test as the
+  acceptance gate, not just the raw mean) rather than the single
+  `baseline` geometry they were originally picked against.
 - Sweep `comm_range_m` and UAV count to find the ARES-X operating envelope
   vs. the two static baselines.
