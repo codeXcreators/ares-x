@@ -53,7 +53,12 @@ const RESULTS_DIR = "../results/raw/";
 async function listRuns() {
   // No directory listing over file://, so we probe known scenario names.
   // Extend this list as new scenarios are added to config/scenarios/.
-  const known = ["baseline_earthquake_01"];
+  const known = [
+    "baseline_earthquake_01",
+    "multi_failure_stress",
+    "comms_outage_region",
+    "cascading_emergency_priorities",
+  ];
   const select = document.getElementById("runSelect");
   for (const name of known) {
     const opt = document.createElement("option");
