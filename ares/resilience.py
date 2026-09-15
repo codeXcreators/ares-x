@@ -25,7 +25,16 @@ class ResilienceWeights:
     w_latency_penalty: float = 0.5
 
 
-DEFAULT_WEIGHTS = ResilienceWeights()
+def _load_default_weights() -> ResilienceWeights:
+    try:
+        from . import config
+
+        return config.load_resilience_weights()
+    except Exception:
+        return ResilienceWeights()
+
+
+DEFAULT_WEIGHTS = _load_default_weights()
 
 
 def _connectivity_gain(state: SwarmState, point: list[float], comm_range: float) -> float:

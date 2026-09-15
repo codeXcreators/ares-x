@@ -17,14 +17,63 @@ multiple seeds, and writes `results/processed/comparison.{json,csv}`.
 | `baseline_C` | dynamic | dynamic, resilience map + proactive staging **disabled** |
 | `proposed` | dynamic | dynamic, full resilience map + proactive staging |
 
-## Actual results (baseline scenario, seeds 1-3 — identical across seeds, see note below)
+## Actual results — 4 scenarios x 3 seeds (`baseline`, `failure`, `outage`, `emergency`)
 
-| policy | mission completion | PDR | connectivity avail. | mean reconfig (s) | recoveries | collisions | overall score |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| baseline_A | 85.7% | 38.5% | 75.5% | never recovered | 0 | **1** | 0.492 |
-| baseline_B | 100% | 38.7% | 67.2% | never recovered | 0 | **1** | 0.527 |
-| baseline_C | 100% | **61.1%** | 60.7% | **78.7** | 3 | 1 | **0.677** |
-| proposed | 100% | 43.6% | 61.5% | 115.5 | 2 | **0** | 0.646 |
+Aggregate (mean across all scenarios and seeds):
+
+| policy | mission completion | PDR | connectivity avail. | mean reconfig (s) | mean collisions | overall score |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline_A | 78.9% | 55.9% | 62.2% | never recovered | 0.25 | 0.510 |
+| baseline_B | 100% | 56.0% | 60.1% | never recovered | 0.25 | 0.570 |
+| baseline_C | 100% | **61.0%** | **89.9%** | **40.6** | 0.75 | **0.687** |
+| proposed | 95.0% | 53.3% | 90.3% | 58.3 | 0.75 | 0.644 |
+
+Per-scenario breakdown (seed 1), because the aggregate hides real
+disagreement between scenarios:
+
+| scenario | policy | mission | collisions | reconfig (s) |
+|---|---|---:|---:|---:|
+| baseline | baseline_A | 85.7% | 1 | never |
+| baseline | baseline_B | 100% | 1 | never |
+| baseline | baseline_C | 100% | 1 | 78.7 |
+| baseline | **proposed** | 100% | **0** | 115.5 |
+| emergency | baseline_A | 50.0% | 0 | never |
+| emergency | baseline_B | 100% | 0 | never |
+| emergency | baseline_C | 100% | 2 | never |
+| emergency | **proposed** | 100% | **2** | never |
+| outage | baseline_A | 80.0% | 0 | never |
+| outage | baseline_B | 100% | 0 | never |
+| outage | baseline_C | 100% | 0 | 2.5 |
+| outage | **proposed** | **80.0%** | 0 | 1.0 |
+| failure | baseline_A | 100% | 0 | never |
+| failure | baseline_B | 100% | 0 | never |
+| failure | baseline_C | 100% | 0 | never |
+| failure | **proposed** | 100% | **1** | never |
+
+**`proposed` does not uniformly dominate `baseline_C` — this is reported
+as found, not tuned away.** On `outage`, `proposed` completes only 80% of
+PoIs (tied with the weakest static baseline), and on `emergency`/`failure`
+it has *more* collisions than plain graph-based repair, not fewer. Only on
+the original `baseline` scenario does the resilience-map's collision
+avoidance clearly pay off. Two credible explanations, neither yet
+confirmed:
+
+1. The resilience-map's `collision_risk` and `coverage_gain` terms
+   (`resilience.py`) can pull a relay toward a position that's locally
+   safer/more useful but slower to reach, causing enough delay under
+   compounding failures (`failure.yaml`'s two near-simultaneous UAV
+   losses) that a task UAV runs out of the tighter 5x5 grid-search budget
+   before a good spot is found and falls back to something worse than the
+   naive midpoint would have been.
+2. The weights in `config/planner.yaml` were hand-picked once against the
+   single `baseline` scenario and never re-tuned against the other three —
+   they may simply be overfit to that one geometry.
+
+This is exactly the kind of result the experiment harness exists to
+surface (§31's whole point). Don't read the aggregate table alone as "the
+resilience map underperforms" or "it wins" — read the per-scenario table
+and treat weight tuning across scenario diversity as unfinished work, not
+this write-up rounding it off to a clean story.
 
 ## Honest findings — not smoothed over
 
@@ -41,19 +90,13 @@ multiple seeds, and writes `results/processed/comparison.{json,csv}`.
    correctly scores this as worse than any measured recovery time, not
    better.
 
-3. **The resilience-potential-map (`proposed`) trades some reconfiguration
-   speed for safety.** Counter to the naive expectation that "more
-   sophisticated relay placement should recover faster," `proposed`'s mean
-   reconfiguration time (115.5s) is *slower* than plain graph-based repair
-   (`baseline_C`, 78.7s) on this scenario. The grid search in
-   `resilience.py::best_relay_position` explicitly penalizes candidate
-   positions close to other UAVs (`collision_risk`) and rewards
-   connectivity/redundancy over raw distance — it is not optimizing for
-   speed. This shows up directly in the **collision count: 0 for
-   `proposed` vs. 1 for every other policy**, including the graph-only
-   `baseline_C`. This is a real, measured safety/speed tradeoff, not a bug
-   to be tuned away without deciding which the team actually wants to
-   optimize for.
+3. **The resilience-potential-map's safety/speed tradeoff is scenario-
+   dependent, not a clean universal win.** See the per-scenario table
+   above — it only clearly pays off (fewer collisions, at a reconfiguration
+   speed cost) on the original `baseline` scenario. On the other three it
+   is a wash or worse. Treat "the resilience map improves safety" as a
+   scenario-specific finding until the weights are re-tuned across the
+   full scenario set, not a settled property of the algorithm.
 
 4. **Seeds 1-3 produce identical results.** None of the current
    allocator/relay/recovery logic consumes randomness — see
@@ -67,10 +110,12 @@ multiple seeds, and writes `results/processed/comparison.{json,csv}`.
 
 ## Suggested next experiments (not yet run)
 
+- Re-tune `config/planner.yaml`'s resilience weights against all four
+  scenarios jointly (or per-scenario-family), instead of the single
+  `baseline` geometry they were originally picked against.
 - Sweep `comm_range_m` and UAV count to find the ARES-X operating envelope
   vs. the two static baselines.
-- Multiple simultaneous relay failures (the current scenario only fails
-  one UAV) — this is where the one-hop-at-a-time repair limitation noted
-  in `README.md` should show up as a measurable regression.
-- A scenario with randomized start positions per seed, to make the batch
-  sweep meaningful rather than three identical repeats.
+- A scenario generator that randomizes UAV start positions / PoI geometry
+  per seed, so the batch sweep exercises different topologies instead of
+  replaying the same four runs with different seed numbers that the
+  current deterministic policies ignore.

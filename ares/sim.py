@@ -18,8 +18,17 @@ from .safety import SafetySupervisor
 from .metrics import MetricsEngine
 from .eventlog import EventLog
 
-POI_ARRIVAL_RADIUS_M = 5.0
-CHARGE_RATE_PCT_PER_S = 0.4
+def _load_sim_constants():
+    try:
+        from . import config
+
+        cfg = config.load_safety_config()
+        return cfg["poi_arrival_radius_m"], cfg["charge_rate_pct_per_s"]
+    except Exception:
+        return 5.0, 0.4
+
+
+POI_ARRIVAL_RADIUS_M, CHARGE_RATE_PCT_PER_S = _load_sim_constants()
 
 
 class Simulator:

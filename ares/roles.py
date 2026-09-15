@@ -19,7 +19,16 @@ class RoleWeights:
     w_safety_risk: float = 1.0
 
 
-DEFAULT_WEIGHTS = RoleWeights()
+def _load_default_weights() -> RoleWeights:
+    try:
+        from . import config
+
+        return config.load_role_weights()
+    except Exception:
+        return RoleWeights()
+
+
+DEFAULT_WEIGHTS = _load_default_weights()
 
 
 def battery_suitability(uav: UAVState, reserve_pct: float) -> float:

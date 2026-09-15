@@ -5,8 +5,18 @@ from __future__ import annotations
 from .state import SwarmState, Role, dist
 from .eventlog import EventLog
 
-COLLISION_DISTANCE_M = 3.0
-MIN_SAFE_SEPARATION_M = 8.0
+def _load_safety_config() -> dict:
+    try:
+        from . import config
+
+        return config.load_safety_config()
+    except Exception:
+        return {"collision_distance_m": 3.0, "min_safe_separation_m": 8.0}
+
+
+_SAFETY_CFG = _load_safety_config()
+COLLISION_DISTANCE_M = _SAFETY_CFG["collision_distance_m"]
+MIN_SAFE_SEPARATION_M = _SAFETY_CFG["min_safe_separation_m"]
 
 
 class SafetySupervisor:

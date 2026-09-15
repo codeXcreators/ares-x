@@ -1,0 +1,20 @@
+# Containerizes only the pure-Python simulation + dashboard (the layer
+# that has no OS-specific dependencies). The ROS2/PX4/Gazebo layers are
+# not containerized here - see docs/simulation.md; they need conda/RoboStack
+# on the host and, for Gazebo, GPU/display passthrough that doesn't fit a
+# generic docker-compose file.
+services:
+  simulator:
+    build: .
+    volumes:
+      - ./results:/app/results
+      - ./config:/app/config
+    command: python scripts/run_simulation.py config/scenarios/baseline.yaml
+
+  dashboard:
+    build: .
+    volumes:
+      - ./results:/app/results
+    ports:
+      - "8765:8765"
+    command: python dashboard/serve.py

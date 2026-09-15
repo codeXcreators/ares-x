@@ -125,18 +125,23 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   proactive pre-positioning both implemented and measurably change
   behavior (see `docs/experiments.md`).
 - **Phase 8:** partial — `scripts/run_batch_experiment.py` runs the four
-  policies from §31 across scenarios/seeds; only one scenario exists so
-  far and the current allocators don't consume randomness, so seeds don't
-  yet vary results (see `docs/experiments.md`'s honest note on this).
+  policies from §31 across all four scenarios (`baseline`, `failure`,
+  `outage`, `emergency`) and multiple seeds. Seeds don't yet vary results
+  since the current allocators don't consume randomness (see
+  `docs/experiments.md`'s note on this); no randomized-geometry scenario
+  generator yet.
 - **Phase 9 / PX4-Gazebo:** in progress — see the table above and
   `docs/simulation.md`.
 
 ## Known limitations (be honest about these, not smoothed over)
 
-- The resilience-potential-map relay placement is measurably *slower* to
-  reconfigure than plain graph-based repair on the baseline scenario
-  (115.5s vs. 78.7s mean), in exchange for zero collisions vs. one. This
-  is a real tradeoff to make a deliberate call on, not a bug.
+- The resilience-potential-map relay placement's safety/speed tradeoff is
+  scenario-dependent: it clearly wins (fewer collisions, slower
+  reconfiguration) on the original baseline scenario, but is a wash or
+  worse on the other three (`failure`, `outage`, `emergency`) — see
+  `docs/experiments.md`. The weights in `config/planner.yaml` were tuned
+  against one scenario and need re-tuning across the full set; this is
+  reported as found, not smoothed into a clean "the innovation works" story.
 - PX4/Gazebo physics are not yet wired in; `ares_uav_agent` uses the same
   lightweight kinematic model as the offline simulator. The ROS 2 layer
   proves the autonomy code survives real message-passing, not that it

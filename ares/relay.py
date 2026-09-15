@@ -7,7 +7,16 @@ from .roles import relay_role_score
 from .resilience import best_relay_position
 from .eventlog import EventLog
 
-PROACTIVE_BATTERY_MARGIN = 2.0  # multiple of reserve_pct that triggers pre-positioning
+def _load_proactive_margin() -> float:
+    try:
+        from . import config
+
+        return config.load_proactive_battery_margin()
+    except Exception:
+        return 2.0
+
+
+PROACTIVE_BATTERY_MARGIN = _load_proactive_margin()  # multiple of reserve_pct that triggers pre-positioning
 
 
 class RelayAllocator:

@@ -156,13 +156,23 @@ def overall_score(mission: dict, comm: dict, autonomy: dict, safety: dict) -> di
     )
     innovation_score = 0.5  # placeholder: proactive-resilience usage not scored numerically yet
 
+    try:
+        from . import config
+
+        w = config.load_score_weights()
+    except Exception:
+        w = {
+            "mission_weight": 0.25, "communication_weight": 0.25, "autonomy_weight": 0.20,
+            "recovery_weight": 0.15, "safety_weight": 0.10, "innovation_weight": 0.05,
+        }
+
     overall = (
-        0.25 * mission_score
-        + 0.25 * comm_score
-        + 0.20 * autonomy_score
-        + 0.15 * recovery_score
-        + 0.10 * safety_score
-        + 0.05 * innovation_score
+        w["mission_weight"] * mission_score
+        + w["communication_weight"] * comm_score
+        + w["autonomy_weight"] * autonomy_score
+        + w["recovery_weight"] * recovery_score
+        + w["safety_weight"] * safety_score
+        + w["innovation_weight"] * innovation_score
     )
     return {
         "mission_score": mission_score,

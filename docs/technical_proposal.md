@@ -1,0 +1,173 @@
+# ARES-X: A Communication-Aware Autonomous UAV Swarm for Disaster Response
+
+**Stage 1 Technical Proposal — UAV-X: Resilient BVLOS Swarm Challenge**
+**PUSHPAK Grand Challenge 2026, Techfest IIT Bombay**
+
+---
+
+## 1. Problem and Approach
+
+The challenge requires a UAV swarm to survey disaster points of interest
+(PoIs) while maintaining a resilient multi-hop communication link back to
+a Ground Control Station (GCS) through terrain with disrupted terrestrial
+infrastructure, autonomously reassigning relay roles and recovering from
+UAV or link failures.
+
+ARES-X's core thesis: **flight, communication, energy, and mission
+planning are one coupled optimization problem, not four separate ones.**
+A UAV that reaches a PoI fastest but strands the swarm without a GCS path
+has not made a good decision. Every module in this system reads and writes
+one shared `SwarmState` so that task allocation, relay placement, fault
+recovery, and safety enforcement all see the same picture of the world on
+every tick.
+
+## 2. System Architecture
+
+Two-level autonomy, per the challenge's implicit requirement that this be
+genuinely distributed rather than one monolithic controller:
+
+- **Level 1 — Swarm Intelligence** (`ares/allocator.py`, `relay.py`,
+  `recovery.py`, `resilience.py`): global task assignment, relay topology,
+  and recovery strategy.
+- **Level 2 — UAV Autonomy** (`ares/safety.py`, `energy.py`, per-node
+  kinematics): local waypoint following, battery enforcement, geofence
+  enforcement — deterministic and safety-first, capable of overriding
+  Level 1 decisions.
+
+```
+Scenario YAML -> SwarmState init -> [event injection -> movement -> energy
+-> safety -> comm graph rebuild -> fault detection -> recovery tracking ->
+task allocation -> relay allocation -> metrics] per tick -> metrics export
+```
+
+Three interchangeable execution backends run the *identical* autonomy
+code (`ares/`):
+
+1. **Offline kinematic simulator** (`ares/sim.py`) — single-process,
+   deterministic, the source of truth for all results in this document.
+2. **ROS 2 distributed nodes** (`ros2_ws/`) — the same allocator/relay/
+   recovery/safety code running inside a `swarm_manager` node, talking to
+   independent `uav_agent` nodes over real topics with custom `ares_msgs`
+   interfaces (built and verified with `colcon`/`rosidl`).
+3. **PX4 SITL / Gazebo** (`px4_workspace/`) — physics-grounded telemetry,
+   integration in progress; see §7.
+
+## 3. Communication Model
+
+The UAV network is modeled as a dynamic graph `G(t) = (V, E(t))` with GCS
+as a virtual node. Each edge carries a distance-derived PDR and latency
+(`ares/network.py`); a scenario can additionally inject packet-loss
+overrides on specific links to simulate localized outages. Connectivity is
+computed via BFS from GCS each tick, and a weighted **connectivity health**
+score (`0.6*coverage + 0.4*avg_PDR`, both configurable in
+`config/network.yaml`) classifies the swarm into HEALTHY / DEGRADED /
+CRITICAL / RECOVERING / DISCONNECTED states, each intended to trigger
+different downstream behavior (§13 of PROJECT_CONTEXT.md).
+
+## 4. Role Assignment and Relay Placement
+
+Roles (`IDLE`, `SURVEYOR`, `RELAY`, `BACKUP_RELAY`, `RETURN_TO_BASE`, ...)
+are computed from current state every tick, never hard-coded. Task
+allocation (`GreedyPriorityAllocator`) assigns the highest-priority
+unvisited PoI to the nearest UAV that can afford the round trip under the
+battery-reserve constraint (`EstimatedEnergyAfter(a) >= SafetyReserve`).
+
+Relay placement is ARES-X's primary technical contribution: the
+**Resilience Potential Map** (`ares/resilience.py`, PROJECT_CONTEXT.md
+§21). Rather than sending a backup UAV to the literal geometric midpoint
+of a broken link, a 5x5 grid around that midpoint is scored on:
+
+```
+ResiliencePotential(p) = w_c*connectivity_gain(p) + w_r*redundancy_gain(p)
+  + w_v*coverage_gain(p) - w_e*energy_cost(p) - w_k*collision_risk(p)
+  - w_l*latency_penalty(p)
+```
+
+and the relay is sent to the highest-scoring point. A second mechanism,
+**proactive pre-positioning**, stages a backup relay near any active relay
+whose battery has dropped below a configurable multiple of the safety
+reserve, before it fails rather than after.
+
+## 5. Fault Detection and Recovery
+
+`FaultDetector` marks any UAV reporting `health=FAILED` as `Role.FAILED`
+and immediately releases its task back to the pool. `RecoveryPlanner`
+tracks how long the network stays at CRITICAL/DISCONNECTED and logs
+`RECOVERY_STARTED`/`RECOVERY_COMPLETED`, producing a measured
+`mean_reconfiguration_time_s` — never asserted or hand-entered.
+
+## 6. Experimental Validation
+
+`scripts/run_batch_experiment.py` compares four policies (PROJECT_CONTEXT.md
+§31) across four scenarios (`baseline`, `failure` — two near-simultaneous
+relay failures, `outage` — overlapping degraded links, `emergency` — three
+cascading priority-1.0 PoIs) and multiple seeds:
+
+| policy | task allocation | relay allocation |
+|---|---|---|
+| Baseline A | static, one-shot | static, fixed geometric positions |
+| Baseline B | dynamic | static |
+| Baseline C | dynamic | dynamic, resilience map disabled |
+| **Proposed** | dynamic | dynamic, full resilience map + proactive staging |
+
+**Headline result:** static relay allocation (A, B) *never completes a
+single recovery* after the injected relay failure across all four
+scenarios — the network stays degraded for the remainder of the run.
+Dynamic relay allocation (C, Proposed) is what makes recovery possible at
+all. This is the central, unambiguous finding: **communication-aware,
+adaptive relay placement is necessary, not merely helpful.**
+
+The resilience-map's specific contribution is more nuanced and is reported
+honestly rather than rounded into a clean story: it clearly reduces
+collisions at a reconfiguration-speed cost on the original baseline
+scenario, but shows a wash or slight regression on the other three,
+indicating the current weights (`config/planner.yaml`) are tuned to one
+geometry and need broader re-tuning — a concrete, scoped item for Stage 2,
+not a hidden flaw. Full numbers and per-scenario breakdown:
+`docs/experiments.md`.
+
+## 7. Simulation Stack and What Remains
+
+Per the challenge's own guidance not to block on a "perfect" simulator
+integration, Stage 1 validation runs on a lightweight internal kinematic
++ distance-based communication model. This is deliberately not final:
+
+- **ROS 2 (done):** `ares_msgs` custom interfaces build via `colcon`;
+  `ares_swarm_manager` and `ares_uav_agent` nodes run the same autonomy
+  code over real topics; full 9-node graph launches and topic/type wiring
+  is verified (`ros2 node info`).
+- **PX4 SITL / Gazebo (in progress):** `PX4-Autopilot` is cloned with full
+  submodules. `gz-harmonic` is building from source on the development
+  host (no prebuilt bottle for this OS version) — a multi-hour tail
+  dependency being tracked to completion, not silently dropped. The
+  integration seam is already defined: replace `ares_uav_agent`'s internal
+  kinematics with a uXRCE-DDS bridge to PX4's real telemetry topics; no
+  other module changes.
+
+## 8. Why This Design Is Defensible
+
+- **Deterministic first** (§20/§34): every algorithm shipped is
+  rule-based and interpretable; no result depends on RL training
+  converging.
+- **Safety cannot be overridden**: `SafetySupervisor` runs after every
+  planning step and force-corrects geofence/separation/battery violations
+  regardless of what the allocator/relay logic wants.
+- **Nothing is scripted**: all four scenarios are YAML; failures, link
+  degradation, and priority escalation are injected by a generic event
+  processor, and every metric in this document is measured from an actual
+  run, not hand-entered (`scripts/evaluate_run.py` gates this
+  mechanically against a Definition-of-Done checklist).
+- **Configurable by design**: every weight and threshold named in
+  PROJECT_CONTEXT.md §5/§8/§13/§19/§21 lives in `config/*.yaml`, not a
+  hardcoded constant.
+
+## 9. Stage 2 Priorities
+
+1. Re-tune resilience-map weights across scenario diversity, or make them
+   scenario-adaptive.
+2. Finish the PX4 SITL/Gazebo telemetry bridge once `gz-harmonic` finishes
+   building.
+3. Multi-hop chain reconstruction (current relay repair patches one gap at
+   a time; a scenario with multiple simultaneous gaps would stress this).
+4. A scenario generator with randomized geometry per seed, so the batch
+   experiment sweep is not just replaying four fixed layouts.

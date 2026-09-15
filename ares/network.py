@@ -8,18 +8,39 @@ from .state import SwarmState, LinkMetric, NetworkState, dist
 GCS_ID = "__gcs__"
 
 
+def _load_network_config() -> dict:
+    try:
+        from . import config
+
+        return config.load_network_config()
+    except Exception:
+        return {
+            "coverage_weight": 0.6,
+            "pdr_weight": 0.4,
+            "network_state_thresholds": {"healthy_min": 0.85, "degraded_min": 0.6, "critical_min": 0.3},
+            "pdr_model": {"edge_falloff_exponent": 2, "edge_pdr_scale": 0.98},
+            "latency_model": {"base_latency_ms": 15.0, "max_extra_latency_ms": 60.0},
+        }
+
+
+_NET_CFG = _load_network_config()
+
+
 def _pdr_from_distance(distance: float, comm_range: float) -> float:
     """Simple monotonic falloff model: near-perfect PDR close in, degrading
-    toward the edge of range, zero beyond it."""
+    toward the edge of range, zero beyond it. Shape controlled by
+    config/network.yaml::pdr_model."""
     if distance >= comm_range:
         return 0.0
     ratio = distance / comm_range
-    return max(0.0, 1.0 - ratio**2) * 0.98 + 0.0
+    m = _NET_CFG["pdr_model"]
+    return max(0.0, 1.0 - ratio ** m["edge_falloff_exponent"]) * m["edge_pdr_scale"]
 
 
 def _latency_from_distance(distance: float, comm_range: float) -> float:
     ratio = min(distance / comm_range, 1.0)
-    return 15.0 + ratio * 60.0  # ms, 15ms best case up to 75ms near edge
+    m = _NET_CFG["latency_model"]
+    return m["base_latency_ms"] + ratio * m["max_extra_latency_ms"]
 
 
 def build_links(state: SwarmState) -> None:
@@ -111,16 +132,17 @@ def connectivity_health(state: SwarmState) -> float:
     coverage = connected / len(alive)
     pdrs = [l.pdr for l in state.links.values()]
     avg_pdr = sum(pdrs) / len(pdrs) if pdrs else 0.0
-    return 0.6 * coverage + 0.4 * avg_pdr
+    return _NET_CFG["coverage_weight"] * coverage + _NET_CFG["pdr_weight"] * avg_pdr
 
 
 def update_network_state(state: SwarmState) -> None:
     health = connectivity_health(state)
-    if health >= 0.85:
+    t = _NET_CFG["network_state_thresholds"]
+    if health >= t["healthy_min"]:
         state.global_network_state = NetworkState.HEALTHY
-    elif health >= 0.6:
+    elif health >= t["degraded_min"]:
         state.global_network_state = NetworkState.DEGRADED
-    elif health >= 0.3:
+    elif health >= t["critical_min"]:
         state.global_network_state = NetworkState.CRITICAL
     elif health > 0.0:
         state.global_network_state = NetworkState.RECOVERING
