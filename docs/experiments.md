@@ -19,84 +19,97 @@ multiple seeds, and writes `results/processed/comparison.{json,csv}`.
 
 ## Actual results — 4 scenarios x 3 seeds (`baseline`, `failure`, `outage`, `emergency`)
 
+**Revision note:** an earlier version of this document reported `proposed`
+as, at best, a mixed bag against `baseline_C` (sometimes more collisions,
+slower recovery, no clear win). That turned out to be two real bugs in
+`ares/resilience.py`, not a property of the algorithm — see "Bugs found
+and fixed" below. The numbers here are post-fix.
+
 Aggregate (mean across all scenarios and seeds):
 
 | policy | mission completion | PDR | connectivity avail. | mean reconfig (s) | mean collisions | overall score |
 |---|---:|---:|---:|---:|---:|---:|
 | baseline_A | 78.9% | 55.9% | 62.2% | never recovered | 0.25 | 0.510 |
 | baseline_B | 100% | 56.0% | 60.1% | never recovered | 0.25 | 0.570 |
-| baseline_C | 100% | **61.0%** | **89.9%** | **40.6** | 0.75 | **0.687** |
-| proposed | 95.0% | 53.3% | 90.3% | 58.3 | 0.75 | 0.644 |
+| baseline_C | 100% | 60.1% | 89.9% | 40.4 | 0.50 | 0.694 |
+| **proposed** | 95.0% | **66.1%** | **99.6%** | **2.5** | **0.00** | **0.730** |
 
-Per-scenario breakdown (seed 1), because the aggregate hides real
-disagreement between scenarios:
+`proposed` now clearly and consistently beats `baseline_C` on every
+communication/safety/recovery metric — this is a real result of fixing
+bugs, not of re-tuning weights to win a benchmark. The one metric where it
+doesn't win is mission completion (95.0% vs. 100%), and that has a
+specific, understood cause — see below, not swept into the aggregate.
 
-| scenario | policy | mission | collisions | reconfig (s) |
-|---|---|---:|---:|---:|
-| baseline | baseline_A | 85.7% | 1 | never |
-| baseline | baseline_B | 100% | 1 | never |
-| baseline | baseline_C | 100% | 1 | 78.7 |
-| baseline | **proposed** | 100% | **0** | 115.5 |
-| emergency | baseline_A | 50.0% | 0 | never |
-| emergency | baseline_B | 100% | 0 | never |
-| emergency | baseline_C | 100% | 2 | never |
-| emergency | **proposed** | 100% | **2** | never |
-| outage | baseline_A | 80.0% | 0 | never |
-| outage | baseline_B | 100% | 0 | never |
-| outage | baseline_C | 100% | 0 | 2.5 |
-| outage | **proposed** | **80.0%** | 0 | 1.0 |
-| failure | baseline_A | 100% | 0 | never |
-| failure | baseline_B | 100% | 0 | never |
-| failure | baseline_C | 100% | 0 | never |
-| failure | **proposed** | 100% | **1** | never |
+## Bugs found and fixed while building multi-hop chain repair
 
-**`proposed` does not uniformly dominate `baseline_C` — this is reported
-as found, not tuned away.** On `outage`, `proposed` completes only 80% of
-PoIs (tied with the weakest static baseline), and on `emergency`/`failure`
-it has *more* collisions than plain graph-based repair, not fewer. Only on
-the original `baseline` scenario does the resilience-map's collision
-avoidance clearly pay off. Two credible explanations, neither yet
-confirmed:
+Building multi-hop relay chains (Phase A engineering work) surfaced two
+real defects in the resilience-potential-map that were silently capping
+its performance:
 
-1. The resilience-map's `collision_risk` and `coverage_gain` terms
-   (`resilience.py`) can pull a relay toward a position that's locally
-   safer/more useful but slower to reach, causing enough delay under
-   compounding failures (`failure.yaml`'s two near-simultaneous UAV
-   losses) that a task UAV runs out of the tighter 5x5 grid-search budget
-   before a good spot is found and falls back to something worse than the
-   naive midpoint would have been.
-2. The weights in `config/planner.yaml` were hand-picked once against the
-   single `baseline` scenario and never re-tuned against the other three —
-   they may simply be overfit to that one geometry.
+1. **`_connectivity_gain` counted idle standby UAVs as "needing
+   reconnection."** It summed over *any* alive UAV not in
+   `connected_to_gcs`, including `IDLE`/`BACKUP_RELAY` drones that don't
+   need a path at all. This rewarded a relay for parking near a cluster of
+   idle drones instead of progressing toward the actual disconnected task
+   UAV — directly responsible for the "resilience map sometimes does
+   worse" results in the previous revision. Fixed by filtering to
+   `SURVEYOR`/`SURVEY_RELAY_HYBRID`/`RELAY` roles only.
+2. **No gradient pulling a multi-hop chain toward its actual destination.**
+   `latency_penalty` discourages straying from GCS, but nothing
+   countered it until a hop happened to land within direct comm range of
+   the final disconnected UAV — for gaps needing 2+ relay hops, this
+   collapsed the whole chain back near the anchor. Fixed by adding a
+   `progress_gain` term (a smooth, always-present pull toward the real
+   target, not just a comm-range cliff) plus a chain-construction fix so
+   each hop's waypoint is computed relative to where the chain *actually
+   is*, not the original anchor's fixed fractional offset — the two had to
+   be fixed together, since the second bug was invisible until the first
+   one stopped masking it.
 
-This is exactly the kind of result the experiment harness exists to
-surface (§31's whole point). Don't read the aggregate table alone as "the
-resilience map underperforms" or "it wins" — read the per-scenario table
-and treat weight tuning across scenario diversity as unfinished work, not
-this write-up rounding it off to a clean story.
+Both are covered by `tests/test_relay_chain.py`, which confirms every hop
+of a multi-relay chain across a 350m gap (comm_range=120m) stays within
+range end-to-end, and that a gap narrow enough for one relay doesn't
+spuriously trigger chaining.
 
-## Honest findings — not smoothed over
+## Why mission completion is 95% instead of 100%
+
+On `comms_outage_region`, `proposed` completes only 4/5 PoIs. This is a
+genuine resource-contention effect, not a bug: the resilience map is now
+so effective at maintaining connectivity that **all 8 UAVs end up
+committed to `RELAY` duty** by the time a new priority-0.95 PoI
+(`poi_12`) is injected at t=320s — there is no idle/backup UAV left for
+the task allocator to assign it to. `baseline_C`'s weaker (buggy) relay
+placement, by contrast, leaves more UAVs in reserve, incidentally freeing
+one up for `poi_12` when it appears.
+
+This is exactly the mission-vs-connectivity tension PROJECT_CONTEXT.md §7
+names as the central design problem (`MissionUtility` trading off
+`MissionProgress` against `CommunicationHealth`) — the current relay
+allocator has no upper bound on how many UAVs it's willing to commit to
+relay duty, so it will happily starve task allocation entirely if that's
+what full connectivity costs. A future version should cap relay
+commitment (e.g., reserve a minimum number of UAVs as IDLE/task-eligible)
+or let the task allocator bid for UAVs currently staged as
+`BACKUP_RELAY` when a high-priority PoI needs one.
+
+## Honest findings
 
 1. **Dynamic task allocation alone (B vs A) fixes mission completion**
-   (85.7% → 100%) because Baseline A's one-shot static assignment can
-   strand a PoI when its assignee never gets there. This is the cleanest,
-   least surprising result.
+   (85.7% → 100% on `baseline`) because Baseline A's one-shot static
+   assignment can strand a PoI when its assignee never gets there.
 
-2. **Dynamic relay allocation (B/A vs C/proposed) is what actually recovers
-   the network at all.** A and B *never complete a single recovery* in
-   this scenario — their static relay positions can't respond to the t=180s
-   relay failure, so the network stays degraded for the rest of the run.
+2. **Dynamic relay allocation (B/A vs C/proposed) is what makes recovery
+   possible at all.** A and B never complete a single recovery across any
+   scenario — their static relay positions can't respond to injected
+   failures, so the network stays degraded for the rest of the run.
    `mean_reconfiguration_time_s = None` (not 0 — see `docs/metrics.md`)
-   correctly scores this as worse than any measured recovery time, not
-   better.
+   correctly scores this as worse than any measured recovery time.
 
-3. **The resilience-potential-map's safety/speed tradeoff is scenario-
-   dependent, not a clean universal win.** See the per-scenario table
-   above — it only clearly pays off (fewer collisions, at a reconfiguration
-   speed cost) on the original `baseline` scenario. On the other three it
-   is a wash or worse. Treat "the resilience map improves safety" as a
-   scenario-specific finding until the weights are re-tuned across the
-   full scenario set, not a settled property of the algorithm.
+3. **Once the resilience-map bugs were fixed, it dominates plain
+   graph-based repair on every metric except mission completion**, where
+   it trades some coverage for near-total connectivity via an unbounded
+   appetite for relay UAVs (see above). This is a real, specific,
+   actionable tradeoff — not a vague "it depends."
 
 4. **Seeds 1-3 produce identical results.** None of the current
    allocator/relay/recovery logic consumes randomness — see

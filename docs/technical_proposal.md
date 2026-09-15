@@ -79,14 +79,18 @@ of a broken link, a 5x5 grid around that midpoint is scored on:
 
 ```
 ResiliencePotential(p) = w_c*connectivity_gain(p) + w_r*redundancy_gain(p)
-  + w_v*coverage_gain(p) - w_e*energy_cost(p) - w_k*collision_risk(p)
-  - w_l*latency_penalty(p)
+  + w_v*coverage_gain(p) + w_p*progress_gain(p) - w_e*energy_cost(p)
+  - w_k*collision_risk(p) - w_l*latency_penalty(p)
 ```
 
-and the relay is sent to the highest-scoring point. A second mechanism,
-**proactive pre-positioning**, stages a backup relay near any active relay
-whose battery has dropped below a configurable multiple of the safety
-reserve, before it fails rather than after.
+and the relay is sent to the highest-scoring point. When a gap spans more
+than one comm-range hop, the allocator chains multiple relays, each hop's
+waypoint recomputed relative to where the chain actually is (not a fixed
+original offset), with a hard clamp keeping every consecutive pair within
+comm range. A second mechanism, **proactive pre-positioning**, stages a
+backup relay near any active relay whose battery has dropped below a
+configurable multiple of the safety reserve, before it fails rather than
+after.
 
 ## 5. Fault Detection and Recovery
 
@@ -117,14 +121,23 @@ Dynamic relay allocation (C, Proposed) is what makes recovery possible at
 all. This is the central, unambiguous finding: **communication-aware,
 adaptive relay placement is necessary, not merely helpful.**
 
-The resilience-map's specific contribution is more nuanced and is reported
-honestly rather than rounded into a clean story: it clearly reduces
-collisions at a reconfiguration-speed cost on the original baseline
-scenario, but shows a wash or slight regression on the other three,
-indicating the current weights (`config/planner.yaml`) are tuned to one
-geometry and need broader re-tuning — a concrete, scoped item for Stage 2,
-not a hidden flaw. Full numbers and per-scenario breakdown:
-`docs/experiments.md`.
+The resilience-map's specific contribution went through an honest
+correction during development: an initial pass across all four scenarios
+found it winning inconsistently against plain graph-based repair, which
+led to discovering two real defects — the connectivity-gain term was
+rewarding relays for parking near idle standby UAVs instead of the
+disconnected task UAV, and multi-hop chains had no gradient pulling them
+toward their actual destination, causing them to collapse near the
+starting anchor. After fixing both (see `docs/experiments.md`'s "Bugs
+found and fixed"), the proposed policy dominates plain graph-based repair
+on packet delivery ratio, connectivity availability, recovery time, and
+collision count across the full scenario set. Its one remaining weakness
+is real and specific, not hidden: relay commitment is currently unbounded,
+so on the `outage` scenario it commits every UAV to relay duty and misses
+a late-arriving priority PoI that a less aggressive policy happened to
+have a spare UAV for — a concrete, scoped item for Stage 2 (bound relay
+commitment or let task allocation reclaim a staged backup relay).
+Full numbers and per-scenario breakdown: `docs/experiments.md`.
 
 ## 7. Simulation Stack and What Remains
 

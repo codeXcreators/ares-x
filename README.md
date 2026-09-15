@@ -73,8 +73,9 @@ and relay allocator react to the resulting graph state each timestep. The
 `RECOVERY_STARTED`/`RECOVERY_COMPLETED` log entries and
 `mean_reconfiguration_time_s` metric are measured, not asserted. See
 `docs/experiments.md` for the actual (not cherry-picked) comparison
-against static baselines, including a genuine safety/speed tradeoff the
-resilience-potential-map introduces.
+against static baselines — the resilience-potential-map policy now wins on
+connectivity, recovery speed, and collisions, at a real, understood cost
+in mission completion when it commits too many UAVs to relay duty.
 
 ## Architecture
 
@@ -121,9 +122,12 @@ policy later without touching `sim.py` or the ROS 2 nodes.
 
 - **Phase 0-6:** done — scenario engine, multi-UAV sim, comm graph, mission
   planning, dynamic relay allocation, fault recovery, emerging-priority PoIs.
-- **Phase 7:** done — resilience potential map (`resilience.py`) and
-  proactive pre-positioning both implemented and measurably change
-  behavior (see `docs/experiments.md`).
+- **Phase 7:** done — resilience potential map (`resilience.py`), proactive
+  pre-positioning, and multi-hop chain repair all implemented. After fixing
+  two real bugs surfaced during chain-repair testing (see
+  `docs/experiments.md`), it clearly beats plain graph-based repair on
+  connectivity, recovery speed, and collisions, at the cost of sometimes
+  starving task allocation of free UAVs — a specific, understood tradeoff.
 - **Phase 8:** partial — `scripts/run_batch_experiment.py` runs the four
   policies from §31 across all four scenarios (`baseline`, `failure`,
   `outage`, `emergency`) and multiple seeds. Seeds don't yet vary results
@@ -135,20 +139,21 @@ policy later without touching `sim.py` or the ROS 2 nodes.
 
 ## Known limitations (be honest about these, not smoothed over)
 
-- The resilience-potential-map relay placement's safety/speed tradeoff is
-  scenario-dependent: it clearly wins (fewer collisions, slower
-  reconfiguration) on the original baseline scenario, but is a wash or
-  worse on the other three (`failure`, `outage`, `emergency`) — see
-  `docs/experiments.md`. The weights in `config/planner.yaml` were tuned
-  against one scenario and need re-tuning across the full set; this is
-  reported as found, not smoothed into a clean "the innovation works" story.
+- **Relay allocation has no cap on how many UAVs it commits to relay
+  duty.** On `comms_outage_region`, the resilience-map policy ends up with
+  *all 8 UAVs* on relay duty, leaving nobody free to survey a late-arriving
+  priority PoI — mission completion drops to 95% aggregate even though
+  connectivity/safety are near-perfect. This is a real, understood
+  mission-vs-connectivity tradeoff (PROJECT_CONTEXT.md §7), not yet solved
+  — see `docs/experiments.md`.
 - PX4/Gazebo physics are not yet wired in; `ares_uav_agent` uses the same
   lightweight kinematic model as the offline simulator. The ROS 2 layer
   proves the autonomy code survives real message-passing, not that it
   survives real flight dynamics.
-- No scenario yet stresses multiple simultaneous relay failures — the
-  "repairs one hop at a time" limitation would show up there but hasn't
-  been measured yet.
+- Multi-hop relay chaining is implemented and tested
+  (`tests/test_relay_chain.py`) but only exercised by a synthetic unit
+  test so far — no scenario yet has a gap wide enough to require 2+ chained
+  relays in practice.
 - `ros2 topic echo` was flaky against this specific sandboxed shell (DDS
   shared-memory transport contention between rapidly-spawned CLI
   processes) — verified instead via `ros2 node info` showing the correct

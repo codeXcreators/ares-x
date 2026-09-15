@@ -1,11 +1,15 @@
 """Graph-based relay selection + proactive resilience (sections 9, 10, 20)."""
 from __future__ import annotations
 
+import math
+
 from .state import SwarmState, Role, dist
 from .network import GCS_ID
 from .roles import relay_role_score
 from .resilience import best_relay_position
 from .eventlog import EventLog
+
+CHAIN_SAFETY_FACTOR = 0.85  # consecutive hops target this fraction of comm_range, not the full range
 
 def _load_proactive_margin() -> float:
     try:
@@ -82,21 +86,71 @@ class GraphRelayAllocator(RelayAllocator):
             if not candidates:
                 break
             anchor = self._nearest_connected_point(state, gap_uav.position)
+            self._repair_one_gap(state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log)
 
-            # Rank candidates by relay suitability first, then let the
-            # resilience potential map (section 21) pick *where* the winner
-            # should actually go rather than a naive geometric midpoint.
+    def _clamp_to_range(self, chain_anchor: list[float], target: list[float], comm_range: float) -> list[float]:
+        """The resilience map's grid search optimizes for connectivity/
+        safety/coverage and can occasionally pick a point slightly outside
+        comm range of the previous hop, defeating the point of chaining.
+        Pull it back onto the effective-range boundary along the same
+        direction rather than silently accepting a link that won't work."""
+        effective_range = comm_range * CHAIN_SAFETY_FACTOR
+        d = dist(chain_anchor, target)
+        if d <= effective_range or d < 1e-9:
+            return target
+        scale = effective_range / d
+        return [a + (t - a) * scale for a, t in zip(chain_anchor, target)]
+
+    def _hops_needed(self, anchor: list[float], gap_point: list[float], comm_range: float) -> int:
+        """How many intermediate relays are needed to bridge `anchor` to
+        `gap_point`, given each hop can only cover `comm_range *
+        CHAIN_SAFETY_FACTOR`. A gap narrower than one hop needs 1 relay
+        (the original single-relay case); wider gaps need a chain."""
+        effective_range = max(comm_range * CHAIN_SAFETY_FACTOR, 1.0)
+        span = dist(anchor, gap_point)
+        return max(1, math.ceil(span / effective_range) - 1)
+
+    def _repair_one_gap(self, state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log) -> None:
+        """Repairs the path to `gap_uav`, placing a *chain* of relays when
+        the gap is wider than one comm-range hop (section 9's requirement
+        to rebuild the graph, not just patch the nearest single link)."""
+        approx_range = candidates[0].comm_range if candidates else 120.0
+        hops_needed = min(self._hops_needed(anchor, gap_uav.position, approx_range), len(candidates))
+
+        chain_anchor = anchor
+        for hop_index in range(hops_needed):
+            if not candidates:
+                return
+            # Waypoint is recomputed each iteration relative to where the
+            # chain *actually* is (chain_anchor), not the original anchor -
+            # if an earlier hop's resilience-optimized position drifted
+            # from the ideal even-spacing point (it usually does), later
+            # waypoints must adapt or the chain stops lining up with
+            # itself. remaining_hops includes this hop.
+            remaining_hops = hops_needed - hop_index
+            frac = 1.0 / (remaining_hops + 1)
+            waypoint = [a + frac * (g - a) for a, g in zip(chain_anchor, gap_uav.position)]
+
             scored = sorted(
                 candidates,
-                key=lambda c: -relay_role_score(state, c, reserve_pct, gap_midpoint=gap_uav.position),
+                key=lambda c: -relay_role_score(state, c, reserve_pct, gap_midpoint=waypoint),
             )
             chosen = scored[0]
             if self.use_resilience_map:
                 target, potential = best_relay_position(
-                    state, anchor, gap_uav.position, chosen, base_drain_rate, chosen.comm_range
+                    state, chain_anchor, waypoint, chosen, base_drain_rate, chosen.comm_range,
+                    final_target=gap_uav.position,
                 )
+                target = self._clamp_to_range(chain_anchor, target, chosen.comm_range)
+                is_last_hop = hop_index == hops_needed - 1
+                if is_last_hop and dist(target, gap_uav.position) > chosen.comm_range * CHAIN_SAFETY_FACTOR:
+                    # The resilience map optimized this hop's link back to
+                    # chain_anchor but broke the final link to the actual
+                    # gap_uav - fall back to the plain waypoint, which by
+                    # construction (even spacing) satisfies both ends.
+                    target = waypoint
             else:
-                target = [(a + b) / 2.0 for a, b in zip(anchor, gap_uav.position)]
+                target = waypoint
                 potential = 0.0
 
             old_role = chosen.role
@@ -107,6 +161,7 @@ class GraphRelayAllocator(RelayAllocator):
             state.role_changes += 1
             candidates.remove(chosen)
 
+            hop_note = f" [hop {hop_index+1}/{hops_needed}]" if hops_needed > 1 else ""
             log.emit(
                 state.time,
                 "RELAY_ASSIGNMENT",
@@ -114,8 +169,9 @@ class GraphRelayAllocator(RelayAllocator):
                 trigger="broken_gcs_path",
                 old_state=old_role.value,
                 new_state=chosen.role.value,
-                reason=f"repositioning to bridge {gap_uav.id} back to GCS (resilience_potential={potential:.2f})",
+                reason=f"repositioning to bridge {gap_uav.id} back to GCS{hop_note} (resilience_potential={potential:.2f})",
             )
+            chain_anchor = target
 
     def _proactive_repositioning(self, state: SwarmState, reserve_pct: float, log: EventLog) -> None:
         active_relays = [

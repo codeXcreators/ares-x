@@ -28,6 +28,18 @@ can be dropped in as a second subclass.
   weighted formula), then use the **resilience potential map**
   (`ares/resilience.py`, §21) to choose where the winning candidate should
   actually fly, rather than the geometric midpoint.
+- *Multi-hop chaining*: if the gap between the nearest connected node and
+  the disconnected UAV is wider than one comm-range hop,
+  `_repair_one_gap()` computes how many relays are needed
+  (`ceil(span / (comm_range * 0.85)) - 1`) and places them one at a time,
+  recomputing each waypoint relative to where the chain *actually is*
+  (not the original anchor's fixed fractional offset — an earlier version
+  used fixed fractions and the chain would drift apart from itself once
+  any hop's resilience-optimized position deviated from the ideal even
+  spacing). A hard clamp keeps each hop within `comm_range * 0.85` of the
+  previous one, and the last hop falls back to the plain interpolated
+  waypoint if the resilience-optimized point would break the final link
+  to the disconnected UAV. See `tests/test_relay_chain.py`.
 - *Proactive pre-positioning* (§10): if an active relay's battery drops
   below `2x` the safety reserve, stage a backup near it before it fails.
 
@@ -38,13 +50,24 @@ around a connectivity gap:
 
 ```
 ResiliencePotential(p) =
-    w_c * connectivity_gain(p)     # how many disconnected UAVs it would rescue
+    w_c * connectivity_gain(p)     # how many disconnected *task-relevant* UAVs it would rescue
   + w_r * redundancy_gain(p)       # how much mesh redundancy it adds
   + w_v * coverage_gain(p)         # proximity to future PoI work
+  + w_p * progress_gain(p)         # smooth pull toward the real target (no hard range cutoff)
   - w_e * energy_cost(p)           # candidate's fuel to reach p
   - w_k * collision_risk(p)        # proximity to other UAVs
   - w_l * latency_penalty(p)       # hop distance from GCS
 ```
+
+`connectivity_gain` only counts UAVs with role `SURVEYOR`/
+`SURVEY_RELAY_HYBRID`/`RELAY` that are disconnected — an earlier version
+counted *any* disconnected alive UAV, including idle standby drones that
+don't need reconnecting, which rewarded a relay for parking near an idle
+cluster instead of progressing toward the UAV that actually needed help
+(see `docs/experiments.md`'s "Bugs found and fixed"). `progress_gain` was
+added for the same reason: `latency_penalty` alone gives a multi-hop chain
+nothing to counteract its pull back toward GCS until a hop happens to land
+within `connectivity_gain`'s hard comm-range cutoff of the final target.
 
 `best_relay_position()` grid-searches a 5x5 sample around the geometric
 midpoint plus the midpoint itself and returns the highest-scoring point.

@@ -15,6 +15,7 @@ resilience_weights:
   w_connectivity_gain: 2.0
   w_redundancy_gain: 1.0
   w_coverage_gain: 0.5
+  w_progress_gain: 1.5   # pulls every hop of a multi-hop chain toward the real target, not just GCS-ward
   w_energy_cost: 1.0
   w_collision_risk: 1.5
   w_latency_penalty: 0.5
