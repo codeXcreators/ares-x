@@ -26,6 +26,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ares.scenario import Scenario
+from ares.scenario_generator import generate_scenario
 from ares.sim import Simulator
 from ares.allocator import GreedyPriorityAllocator
 from ares.relay import GraphRelayAllocator
@@ -51,6 +52,22 @@ def run_one(scenario_path: str, policy_name: str, seed: int) -> dict:
     scenario = Scenario.load(scenario_path)
     scenario = copy.deepcopy(scenario)
     scenario.seed = seed
+    return _run_scenario(scenario, policy_name, seed)
+
+
+def run_one_generated(seed: int, policy_name: str) -> dict:
+    """Unlike run_one's fixed-geometry scenarios (where `seed` is recorded
+    but doesn't change the topology - none of the shipped allocators
+    consume randomness), here `seed` drives scenario_generator.py to
+    produce a genuinely different UAV/PoI/event layout per seed. This is
+    what makes a --generated sweep statistically meaningful instead of
+    replaying identical runs under different seed labels."""
+    raw = generate_scenario(seed=seed)
+    scenario = Scenario.from_dict(raw)
+    return _run_scenario(scenario, policy_name, seed)
+
+
+def _run_scenario(scenario, policy_name: str, seed: int) -> dict:
     task_allocator, relay_allocator = build_policy(policy_name)
     sim = Simulator(scenario, task_allocator=task_allocator, relay_allocator=relay_allocator)
     summary = sim.run()
@@ -88,20 +105,34 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
     parser.add_argument("--policies", nargs="+", default=POLICIES)
     parser.add_argument("--out-dir", default="results/processed")
+    parser.add_argument(
+        "--generated", type=int, default=0,
+        help="run N randomized-geometry scenarios (one per seed in --seeds, or 1..N if fewer seeds given) "
+             "instead of the fixed config/scenarios/*.yaml files - see ares/scenario_generator.py",
+    )
     args = parser.parse_args()
 
-    scenario_paths = [args.scenario] if args.scenario else sorted(glob.glob("config/scenarios/*.yaml"))
     os.makedirs(args.out_dir, exist_ok=True)
-
     all_summaries = []
     rows = []
-    for sp in scenario_paths:
+
+    if args.generated:
+        seeds = args.seeds if len(args.seeds) >= args.generated else list(range(1, args.generated + 1))
         for policy in args.policies:
-            for seed in args.seeds:
-                print(f"running {os.path.basename(sp)} :: {policy} :: seed={seed}", file=sys.stderr)
-                summary = run_one(sp, policy, seed)
+            for seed in seeds[: args.generated]:
+                print(f"running generated(seed={seed}) :: {policy}", file=sys.stderr)
+                summary = run_one_generated(seed, policy)
                 all_summaries.append(summary)
                 rows.append(flatten(summary))
+    else:
+        scenario_paths = [args.scenario] if args.scenario else sorted(glob.glob("config/scenarios/*.yaml"))
+        for sp in scenario_paths:
+            for policy in args.policies:
+                for seed in args.seeds:
+                    print(f"running {os.path.basename(sp)} :: {policy} :: seed={seed}", file=sys.stderr)
+                    summary = run_one(sp, policy, seed)
+                    all_summaries.append(summary)
+                    rows.append(flatten(summary))
 
     json_path = os.path.join(args.out_dir, "comparison.json")
     csv_path = os.path.join(args.out_dir, "comparison.csv")

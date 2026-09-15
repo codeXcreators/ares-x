@@ -71,22 +71,91 @@ class GraphRelayAllocator(RelayAllocator):
                 best = u.position
         return best
 
+    def _gap_already_being_repaired(self, state: SwarmState, gap_uav_id: str) -> bool:
+        """True if some relay is already en route for this gap (has
+        current_task == 'relay_for::<gap_uav_id>') and hasn't reconnected
+        it yet. Without this check, a gap that's still disconnected next
+        tick (because the relay assigned to it hasn't physically arrived
+        yet) looks exactly like a brand-new failure and gets a *second*
+        relay dispatched to nearly the same spot, then a third the tick
+        after, piling up UAVs on top of each other until the first one
+        finally lands (see docs/experiments.md's "Bugs found and fixed")."""
+        task_marker = f"relay_for::{gap_uav_id}"
+        return any(
+            u.current_task == task_marker and u.role in (Role.RELAY,)
+            for u in state.alive_uavs()
+        )
+
+    def _relay_still_in_transit(self, u) -> bool:
+        """A RELAY UAV just dispatched to a post is, by construction,
+        disconnected from GCS until it physically arrives - that's an
+        artifact of movement lag, not a real network failure. Without this
+        check, a relay-in-transit looks exactly like a newly-broken path
+        and gets its *own* rescue relay dispatched, which can itself be
+        in transit and need another, cascading (see
+        docs/experiments.md's "Bugs found and fixed")."""
+        if u.role != Role.RELAY or not u.target:
+            return False
+        return dist(u.position, u.target) > 5.0
+
     def _repair_broken_paths(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog) -> None:
         disconnected_task_uavs = [
             u
             for u in state.alive_uavs()
             if u.role in (Role.SURVEYOR, Role.SURVEY_RELAY_HYBRID, Role.RELAY)
             and u.id not in state.connected_to_gcs
+            and not self._gap_already_being_repaired(state, u.id)
+            and not self._relay_still_in_transit(u)
         ]
         if not disconnected_task_uavs:
             return
 
         candidates = self._candidates(state)
+        # Tracks every relay target that's either already occupied (an
+        # existing relay's parked position/target) or picked during this
+        # tick's repair pass. Without the *existing* half of this, a later
+        # tick's repair for a *different* gap can still converge on almost
+        # the same spot as an already-parked relay - redundancy_gain
+        # rewards being near an already-connected node, which perversely
+        # attracts new relays to cluster on top of existing ones instead
+        # of spreading out (see docs/experiments.md's "Bugs found and
+        # fixed"). Within-tick-only deconfliction caught the same-tick
+        # case but not this cross-tick one.
+        assigned_targets_this_tick: list[list[float]] = [
+            u.target
+            for u in state.alive_uavs()
+            if u.role == Role.RELAY and u.target
+        ]
         for gap_uav in disconnected_task_uavs:
             if not candidates:
                 break
             anchor = self._nearest_connected_point(state, gap_uav.position)
-            self._repair_one_gap(state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log)
+            self._repair_one_gap(
+                state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log, assigned_targets_this_tick
+            )
+
+    def _deconflict_target(self, target: list[float], assigned_targets: list[list[float]]) -> list[float]:
+        """Pushes `target` away from any target already claimed this tick
+        that it would otherwise collide with. Iterates because pushing away
+        from one conflict can create a new one against another target."""
+        from .safety import MIN_SAFE_SEPARATION_M
+
+        for _ in range(len(assigned_targets) + 1):
+            conflict = next(
+                (t for t in assigned_targets if dist(target, t) < MIN_SAFE_SEPARATION_M),
+                None,
+            )
+            if conflict is None:
+                return target
+            d = dist(target, conflict)
+            if d < 1e-6:
+                direction = [1.0, 0.0, 0.0]
+                d = 1.0
+            else:
+                direction = [(t - c) / d for t, c in zip(target, conflict)]
+            push = MIN_SAFE_SEPARATION_M - d
+            target = [t + direction[i] * push for i, t in enumerate(target)]
+        return target
 
     def _clamp_to_range(self, chain_anchor: list[float], target: list[float], comm_range: float) -> list[float]:
         """The resilience map's grid search optimizes for connectivity/
@@ -110,7 +179,7 @@ class GraphRelayAllocator(RelayAllocator):
         span = dist(anchor, gap_point)
         return max(1, math.ceil(span / effective_range) - 1)
 
-    def _repair_one_gap(self, state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log) -> None:
+    def _repair_one_gap(self, state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log, assigned_targets_this_tick) -> None:
         """Repairs the path to `gap_uav`, placing a *chain* of relays when
         the gap is wider than one comm-range hop (section 9's requirement
         to rebuild the graph, not just patch the nearest single link)."""
@@ -152,6 +221,9 @@ class GraphRelayAllocator(RelayAllocator):
             else:
                 target = waypoint
                 potential = 0.0
+
+            target = self._deconflict_target(target, assigned_targets_this_tick)
+            assigned_targets_this_tick.append(target)
 
             old_role = chosen.role
             chosen.role = Role.RELAY

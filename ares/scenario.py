@@ -51,7 +51,10 @@ class Scenario:
     def load(path: str) -> "Scenario":
         with open(path) as f:
             raw = yaml.safe_load(f)
+        return Scenario.from_dict(raw)
 
+    @staticmethod
+    def from_dict(raw: dict) -> "Scenario":
         sc = raw["scenario"]
         swarm = raw["swarm"]
         gcs = raw["gcs"]

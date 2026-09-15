@@ -40,6 +40,16 @@ can be dropped in as a second subclass.
   previous one, and the last hop falls back to the plain interpolated
   waypoint if the resilience-optimized point would break the final link
   to the disconnected UAV. See `tests/test_relay_chain.py`.
+- *Target deconfliction*: `_deconflict_target()` pushes a newly-chosen
+  relay position away from every already-occupied relay target (seeded
+  with existing relays' targets, not just ones assigned this tick), and
+  `_gap_already_being_repaired()`/`_relay_still_in_transit()` stop the
+  allocator from re-dispatching a relay for a gap that already has one en
+  route, or treating a relay still flying to its own post as a fresh
+  network failure needing a rescue relay of its own. Without these,
+  randomized-geometry stress testing found runs with 500+ collisions in a
+  single run (see `docs/experiments.md`). See
+  `tests/test_relay_deconfliction.py`.
 - *Proactive pre-positioning* (§10): if an active relay's battery drops
   below `2x` the safety reserve, stage a backup near it before it fails.
 

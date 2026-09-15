@@ -49,12 +49,21 @@ class SafetySupervisor:
                 )
 
     def check_separation(self, state: SwarmState, log: EventLog) -> None:
+        """Counts a collision below COLLISION_DISTANCE_M *and* always
+        pushes the pair apart below MIN_SAFE_SEPARATION_M (which is always
+        the larger threshold) - previously the push-apart only ran in the
+        d < MIN_SAFE_SEPARATION_M branch and was skipped entirely once a
+        pair got closer than COLLISION_DISTANCE_M, so a genuine collision
+        was never corrected and re-counted every tick for the rest of the
+        run (98+ collisions in one generated-scenario run traced back to
+        exactly this)."""
         alive = state.alive_uavs()
         for i, a in enumerate(alive):
             for b in alive[i + 1 :]:
                 d = dist(a.position, b.position)
                 if d < state.min_separation_observed:
                     state.min_separation_observed = d
+
                 if d < COLLISION_DISTANCE_M:
                     state.collisions += 1
                     log.emit(
@@ -66,10 +75,16 @@ class SafetySupervisor:
                         new_state="collision_recorded",
                         reason=f"separation {d:.2f}m < {COLLISION_DISTANCE_M}m",
                     )
-                elif d < MIN_SAFE_SEPARATION_M:
-                    # push apart along the line joining them, split evenly
-                    dx = [bi - ai for ai, bi in zip(a.position, b.position)]
-                    norm = max(d, 1e-6)
+
+                if d < MIN_SAFE_SEPARATION_M:
+                    if d < 1e-6:
+                        # exactly coincident: no direction to push along,
+                        # pick an arbitrary axis rather than divide by zero
+                        dx = [1.0, 0.0, 0.0]
+                        norm = 1.0
+                    else:
+                        dx = [bi - ai for ai, bi in zip(a.position, b.position)]
+                        norm = d
                     push = (MIN_SAFE_SEPARATION_M - d) / 2.0
                     a.position = [
                         ai - push * (dxi / norm) for ai, dxi in zip(a.position, dx)
