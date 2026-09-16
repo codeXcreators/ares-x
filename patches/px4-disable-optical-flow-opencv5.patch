@@ -1,0 +1,27 @@
+diff --git a/src/modules/simulation/gz_plugins/CMakeLists.txt b/src/modules/simulation/gz_plugins/CMakeLists.txt
+index 8699e8db23..87e851162d 100644
+--- a/src/modules/simulation/gz_plugins/CMakeLists.txt
++++ b/src/modules/simulation/gz_plugins/CMakeLists.txt
+@@ -70,7 +70,10 @@ if (gz-transport_FOUND)
+     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PX4_GZ_PLUGIN_OUTPUT_DIR})
+ 
+     # Add our plugins as subdirectories
+-    add_subdirectory(optical_flow)
++    # optical_flow disabled: its vendored klt_feature_tracker needs OpenCV's
++    # legacy C API (opencv2/core/types_c.h), removed in OpenCV 5.x. Not
++    # needed for ARES-X's telemetry/control bridge use case.
++    # add_subdirectory(optical_flow)
+     add_subdirectory(template_plugin)
+     add_subdirectory(gstreamer)
+     add_subdirectory(moving_platform_controller)
+@@ -82,8 +85,8 @@ if (gz-transport_FOUND)
+ 
+     # Add an alias target for each plugin
+     if (TARGET GstCameraSystem)
+-        add_custom_target(px4_gz_plugins ALL DEPENDS OpticalFlowSystem MovingPlatformController TemplatePlugin GenericMotorModelPlugin BuoyancySystemPlugin GstCameraSystem SpacecraftThrusterModelPlugin MotorFailurePlugin AirSpeedPlugin)
++        add_custom_target(px4_gz_plugins ALL DEPENDS MovingPlatformController TemplatePlugin GenericMotorModelPlugin BuoyancySystemPlugin GstCameraSystem SpacecraftThrusterModelPlugin MotorFailurePlugin AirSpeedPlugin)
+     else()
+-        add_custom_target(px4_gz_plugins ALL DEPENDS OpticalFlowSystem MovingPlatformController TemplatePlugin GenericMotorModelPlugin BuoyancySystemPlugin SpacecraftThrusterModelPlugin MotorFailurePlugin AirSpeedPlugin)
++        add_custom_target(px4_gz_plugins ALL DEPENDS MovingPlatformController TemplatePlugin GenericMotorModelPlugin BuoyancySystemPlugin SpacecraftThrusterModelPlugin MotorFailurePlugin AirSpeedPlugin)
+     endif()
+ endif()

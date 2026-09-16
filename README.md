@@ -17,7 +17,7 @@ outcomes.
 |---|---|---|
 | `ares/` | Pure-Python offline simulator: kinematics + comm graph + allocator/relay/recovery/safety | **Working** — this is the source of truth, fully tested |
 | `ros2_ws/` | The same autonomy code (`ares/`) wrapped in real ROS 2 nodes (`ares_msgs`, `ares_swarm_manager`, `ares_uav_agent`) talking over real topics | **Working** — builds clean, all nodes launch, topic graph verified |
-| `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **In progress** — PX4-Autopilot cloned; Gazebo (`gz-harmonic`) building from source in the background (see `docs/simulation.md`) |
+| `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **Working (single vehicle)** — real PX4 SITL quadrotor in Gazebo physics, commanded via `ares_msgs/UAVCommand` through `px4_bridge_node.py`, settled within 1cm of a commanded (5,5,10) target. Multi-vehicle swarm not yet wired (see `docs/simulation.md`) |
 
 The autonomy code (`ares/allocator.py`, `relay.py`, `recovery.py`,
 `safety.py`, `resilience.py`) is identical across all three — only the
@@ -99,9 +99,12 @@ ares/
 ros2_ws/src/
 ├── ares_msgs/            Custom messages/actions (UAVState, SwarmGraph, UAVCommand, SurveyPoI, ...) — builds with colcon/rosidl
 ├── ares_swarm_manager/   Level-1 node: same ares/ allocator+relay+recovery+safety, driven by ROS topics
-└── ares_uav_agent/       Level-2 node: per-UAV kinematics + telemetry (PX4 bridge plugs in here)
+└── ares_uav_agent/       Level-2 node: uav_agent_node.py (fake kinematics) or
+                          px4_bridge_node.py (real PX4 telemetry/control) - same
+                          ares_msgs/UAVState+UAVCommand interface either way
 
 px4_workspace/PX4-Autopilot/   Full PX4 SITL source, cloned with submodules
+patches/px4-disable-optical-flow-opencv5.patch   Required patch, see docs/simulation.md
 ```
 
 Two-level split per §4: `sim.py` + `relay.py`/`allocator.py`/`recovery.py` are
@@ -135,8 +138,12 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds
   actually vary topology). `scripts/statistical_analysis.py` adds paired
   bootstrap CIs and permutation tests instead of trusting raw means.
-- **Phase 9 / PX4-Gazebo:** in progress — see the table above and
-  `docs/simulation.md`.
+- **Phase 9 / PX4-Gazebo:** working for a single vehicle — real PX4 SITL +
+  Gazebo physics, commanded via the same `ares_msgs/UAVCommand` interface
+  as the fake-kinematics agent, verified settling within 1cm of a
+  commanded target. Multi-vehicle (the full 8-UAV swarm through real
+  physics) and a live `ares_swarm_manager`-driven mission against it are
+  not done yet — see `docs/simulation.md`.
 
 ## Known limitations (be honest about these, not smoothed over)
 
@@ -151,10 +158,13 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   UAV for a late-arriving PoI on dense randomized layouts (smaller effect
   now than before the transit-cascade fix, but not eliminated) — a real,
   understood mission-vs-connectivity tradeoff (PROJECT_CONTEXT.md §7).
-- PX4/Gazebo physics are not yet wired in; `ares_uav_agent` uses the same
-  lightweight kinematic model as the offline simulator. The ROS 2 layer
-  proves the autonomy code survives real message-passing, not that it
-  survives real flight dynamics.
+- PX4/Gazebo physics work for one vehicle (`px4_bridge_node.py`), but the
+  full 8-UAV swarm still runs on `uav_agent_node.py`'s fake kinematics -
+  PX4's default topic namespace has no per-vehicle prefix, so
+  multi-instance SITL configuration is required before the whole swarm can
+  fly through real physics at once. `ares_swarm_manager` driving a live
+  mission against the PX4 bridge (not just a manual test command) also
+  hasn't been run yet.
 - Multi-hop relay chaining is implemented and tested
   (`tests/test_relay_chain.py`) but only exercised by a synthetic unit
   test so far — no scenario yet has a gap wide enough to require 2+ chained

@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "uav_agent_node = ares_uav_agent.uav_agent_node:main",
+            "px4_bridge_node = ares_uav_agent.px4_bridge_node:main",
         ],
     },
 )
