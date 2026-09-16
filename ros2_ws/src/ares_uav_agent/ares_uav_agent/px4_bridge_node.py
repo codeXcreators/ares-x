@@ -11,11 +11,22 @@ This is the seam PROJECT_CONTEXT.md section 32 and docs/architecture.md
 describe: swap the UAV's motion source, keep every allocator/relay/
 recovery/safety module in ares/ completely unchanged.
 
-One instance of this node bridges exactly one PX4 SITL vehicle instance
-(PX4 SITL's default single-vehicle uXRCE-DDS topic namespace is
-/fmu/in/*, /fmu/out/* with no per-vehicle prefix - multi-vehicle SITL
-uses numbered instances with a ROS_DOMAIN_ID or namespace offset per
-instance, out of scope for this first bridge).
+One instance of this node bridges exactly one PX4 SITL vehicle instance.
+PX4 multi-vehicle SITL launches each vehicle as `bin/px4 -i N`: instance 0
+(the default, no -i flag) publishes unprefixed /fmu/in|out/* topics,
+instances N>0 publish under /px4_N/fmu/in|out/* - see
+docs/simulation.md's "Multi-vehicle SITL" section for the exact launch
+recipe. The `px4_instance` parameter here selects which vehicle this node
+bridges.
+
+KNOWN LIMITATION: telemetry (/fmu/out/*) has been verified correct for
+instance 0, 1, and 2 simultaneously. Commands (/fmu/in/*) have only been
+verified reliable for instance 0 - for N>0, PX4's uXRCE-DDS client
+connects and creates a participant but its topic/pub/sub entity creation
+appears to stall, so OFFBOARD/arm requests and trajectory setpoints don't
+reliably reach it. Root cause not yet found; direct MAVLink control on the
+per-instance port works fine as a diagnostic, ruling out PX4-side health.
+See docs/simulation.md.
 """
 from __future__ import annotations
 
@@ -69,7 +80,11 @@ class PX4BridgeNode(Node):
 
         self.declare_parameter("uav_id", "uav_01")
         self.declare_parameter("battery_full_capacity_ah", 1.0)
+        self.declare_parameter("px4_instance", 0)
         self.uav_id = self.get_parameter("uav_id").get_parameter_value().string_value
+        px4_instance = self.get_parameter("px4_instance").get_parameter_value().integer_value
+        # PX4's own convention: instance 0 is unprefixed, N>0 is /px4_N/...
+        self.px4_prefix = "" if px4_instance == 0 else f"/px4_{px4_instance}"
 
         self.role = "IDLE"
         self.current_task = ""
@@ -82,19 +97,19 @@ class PX4BridgeNode(Node):
 
         # --- from PX4 ---
         self.create_subscription(
-            VehicleLocalPosition, "/fmu/out/vehicle_local_position_v1", self._on_local_position, PX4_QOS
+            VehicleLocalPosition, f"{self.px4_prefix}/fmu/out/vehicle_local_position_v1", self._on_local_position, PX4_QOS
         )
         self.create_subscription(
-            BatteryStatus, "/fmu/out/battery_status_v1", self._on_battery, PX4_QOS
+            BatteryStatus, f"{self.px4_prefix}/fmu/out/battery_status_v1", self._on_battery, PX4_QOS
         )
         self.create_subscription(
-            VehicleStatus, "/fmu/out/vehicle_status_v4", self._on_status, PX4_QOS
+            VehicleStatus, f"{self.px4_prefix}/fmu/out/vehicle_status_v4", self._on_status, PX4_QOS
         )
 
         # --- to PX4 ---
-        self.offboard_mode_pub = self.create_publisher(OffboardControlMode, "/fmu/in/offboard_control_mode", PX4_QOS)
-        self.trajectory_pub = self.create_publisher(TrajectorySetpoint, "/fmu/in/trajectory_setpoint", PX4_QOS)
-        self.command_pub = self.create_publisher(VehicleCommand, "/fmu/in/vehicle_command", PX4_QOS)
+        self.offboard_mode_pub = self.create_publisher(OffboardControlMode, f"{self.px4_prefix}/fmu/in/offboard_control_mode", PX4_QOS)
+        self.trajectory_pub = self.create_publisher(TrajectorySetpoint, f"{self.px4_prefix}/fmu/in/trajectory_setpoint", PX4_QOS)
+        self.command_pub = self.create_publisher(VehicleCommand, f"{self.px4_prefix}/fmu/in/vehicle_command", PX4_QOS)
 
         # --- to/from ares_swarm_manager (identical interface to uav_agent_node) ---
         self.state_pub = self.create_publisher(UAVStateMsg, f"/uav/{self.uav_id}/state", 10)

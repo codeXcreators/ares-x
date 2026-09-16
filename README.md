@@ -17,7 +17,7 @@ outcomes.
 |---|---|---|
 | `ares/` | Pure-Python offline simulator: kinematics + comm graph + allocator/relay/recovery/safety | **Working** — this is the source of truth, fully tested |
 | `ros2_ws/` | The same autonomy code (`ares/`) wrapped in real ROS 2 nodes (`ares_msgs`, `ares_swarm_manager`, `ares_uav_agent`) talking over real topics | **Working** — builds clean, all nodes launch, topic graph verified |
-| `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **Working (single vehicle)** — real PX4 SITL quadrotor in Gazebo physics, commanded via `ares_msgs/UAVCommand` through `px4_bridge_node.py`, settled within 1cm of a commanded (5,5,10) target. Multi-vehicle swarm not yet wired (see `docs/simulation.md`) |
+| `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **Working end-to-end for one vehicle** — `ares_swarm_manager`'s real task allocator flew a real PX4 vehicle to a real PoI through Gazebo physics and correctly detected arrival, not just a manual test command. 3-vehicle Gazebo spawn + telemetry also proven; the ROS2 *control* path for vehicles beyond the first hit one specific, unresolved DDS bug (see `docs/simulation.md`) |
 
 The autonomy code (`ares/allocator.py`, `relay.py`, `recovery.py`,
 `safety.py`, `resilience.py`) is identical across all three — only the
@@ -142,12 +142,12 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds
   actually vary topology). `scripts/statistical_analysis.py` adds paired
   bootstrap CIs and permutation tests instead of trusting raw means.
-- **Phase 9 / PX4-Gazebo:** working for a single vehicle — real PX4 SITL +
-  Gazebo physics, commanded via the same `ares_msgs/UAVCommand` interface
-  as the fake-kinematics agent, verified settling within 1cm of a
-  commanded target. Multi-vehicle (the full 8-UAV swarm through real
-  physics) and a live `ares_swarm_manager`-driven mission against it are
-  not done yet — see `docs/simulation.md`.
+- **Phase 9 / PX4-Gazebo:** working end-to-end for one vehicle — real PX4
+  SITL + Gazebo physics, with `ares_swarm_manager`'s actual task allocator
+  (not a manual command) flying it to a real PoI and correctly detecting
+  arrival. 3-vehicle Gazebo spawn + telemetry proven; the ROS2 control
+  path for vehicles beyond the first hit one specific, unresolved DDS bug
+  — see `docs/simulation.md`'s "Multi-vehicle SITL."
 
 ## Known limitations (be honest about these, not smoothed over)
 
@@ -162,13 +162,14 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   0.6) caps this. Mission completion on the randomized 30-seed sweep went
   from 99.0% → 100%, matching the static baselines exactly. See
   `docs/experiments.md`'s "The relay-commitment cap."
-- PX4/Gazebo physics work for one vehicle (`px4_bridge_node.py`), but the
-  full 8-UAV swarm still runs on `uav_agent_node.py`'s fake kinematics -
-  PX4's default topic namespace has no per-vehicle prefix, so
-  multi-instance SITL configuration is required before the whole swarm can
-  fly through real physics at once. `ares_swarm_manager` driving a live
-  mission against the PX4 bridge (not just a manual test command) also
-  hasn't been run yet.
+- **PX4 multi-vehicle: Gazebo spawn and telemetry work, ROS2 control
+  doesn't yet for vehicles beyond the first.** 3 real PX4 vehicles ran
+  simultaneously with correct per-instance telemetry; direct MAVLink
+  control works on all of them, but the ROS2 DDS command topics
+  (`vehicle_command`, `trajectory_setpoint`) only reliably reach instance
+  0 - a specific, reproducible bug (PX4's uXRCE-DDS client entity creation
+  stalls after the participant is created, for prefixed namespaces) not
+  yet root-caused. See `docs/simulation.md`'s "Multi-vehicle SITL."
 - Multi-hop relay chaining is implemented and tested
   (`tests/test_relay_chain.py`) but only exercised by a synthetic unit
   test so far — no scenario yet has a gap wide enough to require 2+ chained

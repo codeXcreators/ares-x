@@ -5,11 +5,12 @@ Prerequisite (run separately, in this order, before this launch file):
     1. MicroXRCEAgent udp4 -p 8888          (the uXRCE-DDS agent)
     2. cd px4_workspace/PX4-Autopilot && make px4_sitl gz_x500
 
-This bridges exactly ONE vehicle (PX4 SITL's default topic namespace has
-no per-vehicle prefix without additional multi-instance configuration) -
-a real, physics-grounded proof that ares/'s allocator/relay/recovery/
-safety code drives actual PX4 flight dynamics, not a claim that the full
-8-UAV swarm runs through Gazebo yet. See docs/simulation.md.
+This bridges exactly ONE vehicle. PX4 multi-instance spawning/telemetry
+works (see docs/simulation.md's "Multi-vehicle SITL"), but the ROS2 DDS
+*command* path only reliably reaches PX4 instance 0 so far - a specific
+unresolved uXRCE-DDS bug, not a design limitation of this launch file.
+Bumping px4_instance here for a second vehicle will connect but won't
+reliably control it yet.
 
     ros2 launch ares_swarm_manager ares_swarm_px4.launch.py
 """

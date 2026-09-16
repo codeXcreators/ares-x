@@ -171,20 +171,61 @@ ros2 launch ares_swarm_manager ares_swarm_px4.launch.py
   This param resets on every SITL restart (it isn't in the ROMFS default
   parameter set) — run it again each time you restart `make px4_sitl gz_x500`.
 
-### What's proven vs. what isn't yet
+### Live mission through the PX4 bridge (`ares_swarm_manager` driving real flight)
 
-- **Proven**: one real PX4 SITL vehicle, physics-simulated in Gazebo,
-  taking commands through `ares_msgs/UAVCommand` (the identical interface
-  `ares_swarm_manager` already uses) and reporting real telemetry back as
-  `ares_msgs/UAVState`. The NED↔ares frame conversion (`px4_bridge_node.py`'s
-  `ned_to_ares`/`ares_to_ned`) is correct — commanded `(5,5,10)` in ares'
-  Z-up frame produced PX4 `TrajectorySetpoint` `(5,5,-10)` in NED and the
-  vehicle settled within ~1cm of the commanded point.
-- **Not yet done**: multi-vehicle PX4 SITL (the full 8-UAV swarm through
-  real physics) — PX4's default single-instance topic namespace
-  (`/fmu/in/*`, `/fmu/out/*` with no per-vehicle prefix) needs PX4's
-  multi-instance mode (separate `ROS_DOMAIN_ID`/namespace per instance)
-  wired up, which `ares_swarm_px4.launch.py` does not attempt yet. A real
-  autonomous mission (`ares_swarm_manager` driving live task/relay
-  reallocation against this bridge, not just a manual test command) also
-  hasn't been run end-to-end.
+Beyond the single manual test command above, `ares_swarm_manager`'s actual
+`GreedyPriorityAllocator` has driven a real PX4 vehicle through a real
+mission:
+
+```bash
+# config/scenarios/px4_single_vehicle_demo.yaml - 1 UAV, 2 PoIs, no relay
+# logic needed (see "Multi-vehicle SITL" below for why it's 1 UAV)
+ros2 run ares_swarm_manager swarm_manager_node --ros-args \
+    -p scenario_path:=config/scenarios/px4_single_vehicle_demo.yaml
+```
+
+With `px4_bridge_node` already running for `uav_01`, the task allocator
+assigned a real PoI's position as the UAV's target, `px4_bridge_node`
+converted it to a PX4 `TrajectorySetpoint`, the vehicle flew there through
+real Gazebo physics, `swarm_manager`'s arrival-detection logic
+(`_check_arrivals()`) correctly observed the real telemetry crossing the
+arrival radius and reset the UAV to `IDLE` — the full
+allocator-to-real-flight-to-completion-detection loop, not a scripted
+demo. This is the actual milestone "not just a manual test command"
+refers to elsewhere in this repo's docs.
+
+### Multi-vehicle SITL — real progress, one specific unresolved bug
+
+PX4's documented recipe (`bin/px4 -i N` per vehicle, `PX4_GZ_STANDALONE=1`
++ `PX4_GZ_MODEL_POSE` for vehicles after the first, instance 0 unprefixed
+and instance N>0 under `/px4_N/fmu/...`) **works for spawning and
+telemetry**: three real PX4 vehicles (`x500_0`, `x500_1`, `x500_2`) ran
+simultaneously in one Gazebo world, each producing correct, distinct real
+telemetry over ROS 2 with correct per-instance topic prefixes.
+
+**What doesn't yet work**: the ROS 2 DDS *command* path
+(`/px4_N/fmu/in/*`) only reliably reaches PX4 for instance 0. For
+instances 1 and 2, `vehicle_command` and `trajectory_setpoint` messages
+published from ROS 2 never registered as received by PX4, even though:
+
+- direct MAVLink control (arm, `DO_SET_MODE`) worked flawlessly on every
+  instance — so PX4 itself is healthy and controllable for all vehicles;
+- `ros2 topic info -v` showed a matched publisher/subscriber pair on the
+  affected topics;
+- the Micro-XRCE-DDS-Agent's own log showed instances 1/2 connecting and
+  creating a DDS participant, but never proceeding to create the
+  topic/publisher/subscriber entities instance 0 creates hundreds of
+  (211 log lines for instance 0's entity setup vs. 3 for instances 1/2) -
+  the client-side entity creation for prefixed namespaces appears to stall
+  partway through, a specific, reproducible, unresolved bug in either
+  PX4's `uxrce_dds_client` multi-instance handling or its interaction with
+  `PX4_GZ_STANDALONE` launches, not yet root-caused to a single line of
+  code.
+
+This is reported precisely rather than rounded to "multi-vehicle doesn't
+work": Gazebo-side multi-vehicle simulation and telemetry are proven;
+the ROS 2 control path for vehicles beyond the first is the specific,
+scoped, remaining gap. A same-session workaround (bridging control through
+direct MAVLink for instances >0 instead of the DDS command topics) was not
+implemented, since it would mean two different code paths per vehicle
+rather than a real fix.

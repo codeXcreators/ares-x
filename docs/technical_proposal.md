@@ -171,16 +171,19 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
   `ares_swarm_manager` and `ares_uav_agent` nodes run the same autonomy
   code over real topics; full 9-node graph launches and topic/type wiring
   is verified (`ros2 node info`).
-- **PX4 SITL / Gazebo (working, single vehicle):** a real PX4 SITL `x500`
-  quadrotor, physics-simulated in Gazebo Sim 8.15, armed and flew to a
-  commanded `ares_msgs/UAVCommand` target through `ares_uav_agent/px4_bridge_node.py`,
-  settling within 1cm of the commanded point — the same message interface
-  `ares_swarm_manager` already uses for the fake-kinematics agent, so no
-  other module needed to change. **Not yet done:** multi-vehicle SITL (the
-  full swarm through real physics simultaneously) and a live
-  `ares_swarm_manager`-driven mission against the PX4 bridge — only a
-  manual test command has been run so far, not the actual allocator/relay
-  logic controlling real flight. See `docs/simulation.md`.
+- **PX4 SITL / Gazebo (working end-to-end, one vehicle):** a real PX4 SITL
+  `x500` quadrotor, physics-simulated in Gazebo Sim 8.15, driven by
+  `ares_swarm_manager`'s actual task allocator (not a manual test command)
+  through `ares_uav_agent/px4_bridge_node.py` — the allocator assigned a
+  real PoI as the target, the vehicle flew there through real physics, and
+  the manager's own arrival-detection logic correctly observed real
+  telemetry crossing the arrival radius and marked the task complete. Same
+  `ares_msgs` interface the fake-kinematics agent uses, so no other module
+  needed to change. **Multi-vehicle status:** 3 real PX4 vehicles spawn
+  and report correct telemetry simultaneously in one Gazebo world; the
+  ROS2 *control* path only reliably reaches instance 0 so far — a specific
+  uXRCE-DDS client bug for prefixed multi-instance namespaces, not yet
+  root-caused. See `docs/simulation.md`.
 
 ## 8. Why This Design Is Defensible
 
@@ -201,11 +204,14 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
 
 ## 9. Stage 2 Priorities
 
-1. **Multi-vehicle PX4 SITL** — fly the full swarm through real Gazebo
-   physics simultaneously, not one vehicle at a time.
-2. **A live `ares_swarm_manager`-driven mission against the PX4 bridge** —
-   real task/relay/recovery decisions controlling real flight, not a
-   manual test command.
+1. **Root-cause the multi-instance uXRCE-DDS command bug** — PX4's client
+   stalls creating pub/sub entities for prefixed namespaces after the
+   participant is created; direct MAVLink control and telemetry both work
+   for every instance, isolating this to the DDS command path specifically.
+2. **A multi-UAV live mission with real relay decisions**, once the above
+   is fixed — the single-vehicle live mission (task allocator → real
+   flight → arrival detection) is done; relay allocation controlling real
+   flight has not been exercised since it needs 2+ real vehicles.
 3. **Understand why the resilience map's connectivity benefit doesn't
    clear statistical significance** — investigate whether more seeds firm
    up the trend, or whether it's a genuinely marginal effect the current
