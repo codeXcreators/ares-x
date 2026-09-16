@@ -185,6 +185,21 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
   uXRCE-DDS client bug for prefixed multi-instance namespaces, not yet
   root-caused. See `docs/simulation.md`.
 
+## 7a. Formal Connectivity-Guarantee Analysis
+
+A second research contribution alongside the statistically-validated PDR
+result: a provable, algorithm-independent lower bound on relay count.
+Given a disconnected UAV at distance D from the nearest connected point
+and communication range R, **no relay-placement algorithm — this one, a
+hypothetical GNN policy, or a human operator — can bridge the gap with
+fewer than `k_min = ceil(D/(s·R)) - 1` relays**, proved directly from the
+triangle inequality (`ares/connectivity_bounds.py`). This was empirically
+validated by instrumenting the real simulator across 4 fixed scenarios
+and 30 randomized seeds: **zero bound violations across 190 real
+gap-repair events**, with the deployed algorithm averaging 98.2% chain
+efficiency against the theoretical optimum. Full derivation, proof, and
+validation results: `docs/connectivity_analysis.md`.
+
 ## 8. Why This Design Is Defensible
 
 - **Deterministic first** (§20/§34): every algorithm shipped is
@@ -212,6 +227,10 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
    is fixed — the single-vehicle live mission (task allocator → real
    flight → arrival detection) is done; relay allocation controlling real
    flight has not been exercised since it needs 2+ real vehicles.
+2a. **Exercise the connectivity-bound theorem against a wider-gap
+    scenario** — every gap observed in the current suite has `k_min = 1`;
+    the theorem and validation tooling are ready but untested against
+    `k_min ≥ 2` in a live run, only in synthetic unit fixtures.
 3. **Understand why the resilience map's connectivity benefit doesn't
    clear statistical significance** — investigate whether more seeds firm
    up the trend, or whether it's a genuinely marginal effect the current

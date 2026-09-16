@@ -136,7 +136,11 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   improvement in packet delivery ratio** (p<0.001) — connectivity
   availability's apparent gain does not clear statistical significance
   (p=0.85). Reported as the honest headline, not softened into "the
-  resilience map improves connectivity."
+  resilience map improves connectivity." A second, independent research
+  contribution — a provable, algorithm-independent lower bound on relay
+  count (`ares/connectivity_bounds.py`), empirically validated with zero
+  violations across 190 real gap-repair events — is in
+  `docs/connectivity_analysis.md`.
 - **Phase 8:** done — `scripts/run_batch_experiment.py` runs the four
   policies from §31 across the 4 fixed scenarios or N randomized-geometry
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds
