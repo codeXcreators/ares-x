@@ -21,11 +21,17 @@ bridges.
 
 KNOWN LIMITATION: telemetry (/fmu/out/*) has been verified correct for
 instance 0, 1, and 2 simultaneously. Commands (/fmu/in/*) have only been
-verified reliable for instance 0 - for N>0, PX4's uXRCE-DDS client
-connects and creates a participant but its topic/pub/sub entity creation
-appears to stall, so OFFBOARD/arm requests and trajectory setpoints don't
-reliably reach it. Root cause not yet found; direct MAVLink control on the
-per-instance port works fine as a diagnostic, ruling out PX4-side health.
+verified reliable for instance 0. IMPORTANT: before relaunching a
+previously-killed instance N, `rm -rf
+px4_workspace/PX4-Autopilot/build/px4_sitl_default/rootfs/N` - a stale
+persisted parameter file there can silently hang PX4's startup script
+before it even reaches uxrce_dds_client start (this was bug #1, found and
+fixed - see docs/simulation.md). Even with a clean rootfs and confirmed
+DDS entity creation (verified via the Agent's own log), command delivery
+for N>0 still doesn't reliably reach PX4 - this is bug #2, narrowed to
+"routing after entity creation" but not yet root-caused. Direct MAVLink
+control on the per-instance port works fine as a diagnostic, ruling out
+PX4-side health.
 See docs/simulation.md.
 """
 from __future__ import annotations

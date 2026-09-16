@@ -194,7 +194,7 @@ allocator-to-real-flight-to-completion-detection loop, not a scripted
 demo. This is the actual milestone "not just a manual test command"
 refers to elsewhere in this repo's docs.
 
-### Multi-vehicle SITL — real progress, one specific unresolved bug
+### Multi-vehicle SITL — one bug found and fixed, one narrowed further but still open
 
 PX4's documented recipe (`bin/px4 -i N` per vehicle, `PX4_GZ_STANDALONE=1`
 + `PX4_GZ_MODEL_POSE` for vehicles after the first, instance 0 unprefixed
@@ -203,29 +203,49 @@ telemetry**: three real PX4 vehicles (`x500_0`, `x500_1`, `x500_2`) ran
 simultaneously in one Gazebo world, each producing correct, distinct real
 telemetry over ROS 2 with correct per-instance topic prefixes.
 
-**What doesn't yet work**: the ROS 2 DDS *command* path
-(`/px4_N/fmu/in/*`) only reliably reaches PX4 for instance 0. For
-instances 1 and 2, `vehicle_command` and `trajectory_setpoint` messages
-published from ROS 2 never registered as received by PX4, even though:
+**Bug #1, found and fixed: stale per-instance rootfs blocks entity
+creation entirely.** Each `-i N` instance persists its own parameter set
+under `build/px4_sitl_default/rootfs/N/fs/parameters.bson`. On a second
+launch of the same instance number, PX4 skips the `SYS_AUTOCONFIG`
+first-boot block (since it's already configured) and, with a specific
+combination of leftover parameter state from an earlier partial/killed
+run, the startup script hangs immediately after Gazebo model spawn -
+never reaching `uxrce_dds_client start`. The Micro-XRCE-DDS-Agent then
+correctly shows the client connecting and creating a DDS participant, but
+never proceeding further (3 log lines instead of the ~200-700 a healthy
+connection produces). **Fix**: `rm -rf build/px4_sitl_default/rootfs/N`
+before relaunching instance `N` after a kill during development. This
+fully resolved entity creation - after the fix, the agent log showed 414
+entities created for instance 1 (69 topics, 31 publishers, 38
+subscribers, 1 replier), matching instance 0's healthy pattern.
 
-- direct MAVLink control (arm, `DO_SET_MODE`) worked flawlessly on every
-  instance — so PX4 itself is healthy and controllable for all vehicles;
-- `ros2 topic info -v` showed a matched publisher/subscriber pair on the
-  affected topics;
-- the Micro-XRCE-DDS-Agent's own log showed instances 1/2 connecting and
-  creating a DDS participant, but never proceeding to create the
-  topic/publisher/subscriber entities instance 0 creates hundreds of
-  (211 log lines for instance 0's entity setup vs. 3 for instances 1/2) -
-  the client-side entity creation for prefixed namespaces appears to stall
-  partway through, a specific, reproducible, unresolved bug in either
-  PX4's `uxrce_dds_client` multi-instance handling or its interaction with
-  `PX4_GZ_STANDALONE` launches, not yet root-caused to a single line of
-  code.
+**Bug #2, narrowed further, still open: command delivery still doesn't
+reach PX4 for instances >0, even with confirmed entity creation.** After
+fixing bug #1, `ros2 topic info -v` shows a correctly matched publisher/
+subscriber pair with compatible QoS (`BEST_EFFORT`/`VOLATILE` on both
+sides, identical to instance 0's working configuration) on
+`/px4_N/fmu/in/vehicle_command`, and the agent's own entity log confirms
+the `VehicleCommandSrv` replier was created. Yet neither
+`px4_bridge_node`'s published `VehicleCommand`/`TrajectorySetpoint`
+messages nor a manual `ros2 topic pub` to the same topic produce any
+effect (no `vehicle_command_ack`, no arming, no mode change) - while, on
+the *identical* live instance, a direct MAVLink `COMMAND_ACK` on the same
+command comes back `result: 0` (accepted) immediately. This rules out:
+PX4 health (direct MAVLink control works), QoS incompatibility (matches
+instance 0's working profile), stale agent session state (verified with a
+freshly restarted agent), ROS 2 node name collisions (fixed independently,
+no effect), and stale rootfs (bug #1's fix applied first). The remaining
+suspect is something in the Agent's or PX4 client's per-instance message
+*routing* after entity creation succeeds - not yet isolated to a specific
+line of code, and would need PX4-core-level debugging (or a newer/older
+PX4 or Micro-XRCE-DDS-Agent version bisected) to resolve further.
 
 This is reported precisely rather than rounded to "multi-vehicle doesn't
-work": Gazebo-side multi-vehicle simulation and telemetry are proven;
-the ROS 2 control path for vehicles beyond the first is the specific,
-scoped, remaining gap. A same-session workaround (bridging control through
-direct MAVLink for instances >0 instead of the DDS command topics) was not
-implemented, since it would mean two different code paths per vehicle
-rather than a real fix.
+work": Gazebo-side multi-vehicle simulation and telemetry are proven, one
+real blocking bug was found and fixed, and the second remaining bug is now
+narrowed to a much smaller surface (entity creation is confirmed correct;
+the fault is specifically in command message routing post-creation) than
+where it stood before this investigation. A same-session workaround
+(bridging control through direct MAVLink for instances >0 instead of the
+DDS command topics) was not implemented, since it would mean two different
+code paths per vehicle rather than a real fix.

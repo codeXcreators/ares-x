@@ -167,9 +167,14 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   simultaneously with correct per-instance telemetry; direct MAVLink
   control works on all of them, but the ROS2 DDS command topics
   (`vehicle_command`, `trajectory_setpoint`) only reliably reach instance
-  0 - a specific, reproducible bug (PX4's uXRCE-DDS client entity creation
-  stalls after the participant is created, for prefixed namespaces) not
-  yet root-caused. See `docs/simulation.md`'s "Multi-vehicle SITL."
+  0. One blocking bug found and fixed along the way (stale per-instance
+  `rootfs/N` parameter state can hang PX4's startup before it even reaches
+  `uxrce_dds_client start` — always `rm -rf` it before relaunching a
+  killed instance). After that fix, DDS entity creation is confirmed
+  correct for instance 1 (verified via the Agent's own log — 414 entities
+  created, matching a healthy instance 0), yet command messages still
+  don't reach PX4 — narrowed to routing after entity creation, not yet
+  root-caused further. See `docs/simulation.md`'s "Multi-vehicle SITL."
 - Multi-hop relay chaining is implemented and tested
   (`tests/test_relay_chain.py`) but only exercised by a synthetic unit
   test so far — no scenario yet has a gap wide enough to require 2+ chained
