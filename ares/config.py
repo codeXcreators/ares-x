@@ -38,6 +38,10 @@ def load_proactive_battery_margin() -> float:
     return _load("planner.yaml")["proactive_battery_margin"]
 
 
+def load_max_relay_fraction() -> float:
+    return _load("planner.yaml")["max_relay_fraction"]
+
+
 def load_network_config() -> dict:
     return _load("network.yaml")
 

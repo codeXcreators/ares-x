@@ -73,9 +73,12 @@ and relay allocator react to the resulting graph state each timestep. The
 `RECOVERY_STARTED`/`RECOVERY_COMPLETED` log entries and
 `mean_reconfiguration_time_s` metric are measured, not asserted. See
 `docs/experiments.md` for the actual (not cherry-picked) comparison
-against static baselines — the resilience-potential-map policy now wins on
-connectivity, recovery speed, and collisions, at a real, understood cost
-in mission completion when it commits too many UAVs to relay duty.
+against static baselines — the resilience-potential-map policy wins
+clearly on the 4 hand-built scenarios, but under proper statistical
+testing across 40 randomized-geometry seeds, only its **packet delivery
+ratio** improvement is significant (p<0.001); its apparent connectivity
+gain is not (p=0.85). That narrower, defensible claim is the project's
+actual headline finding, not a footnote.
 
 ## Architecture
 
@@ -126,13 +129,14 @@ policy later without touching `sim.py` or the ROS 2 nodes.
 - **Phase 0-6:** done — scenario engine, multi-UAV sim, comm graph, mission
   planning, dynamic relay allocation, fault recovery, emerging-priority PoIs.
 - **Phase 7:** done — resilience potential map (`resilience.py`), proactive
-  pre-positioning, and multi-hop chain repair all implemented. Clearly
-  wins on all 4 hand-built scenarios after four bug fixes (see
-  `docs/experiments.md`), but a **paired statistical test across 40
-  randomized-geometry seeds only confirms a significant improvement in
-  packet delivery ratio** — connectivity availability's apparent gain does
-  not clear statistical significance (p=0.33). Reported as the honest
-  headline, not softened into "the resilience map improves connectivity."
+  pre-positioning, multi-hop chain repair, and a relay-commitment cap all
+  implemented. Clearly wins on all 4 hand-built scenarios after five bug
+  fixes (see `docs/experiments.md`), but a **paired statistical test
+  across 40 randomized-geometry seeds only confirms a significant
+  improvement in packet delivery ratio** (p<0.001) — connectivity
+  availability's apparent gain does not clear statistical significance
+  (p=0.85). Reported as the honest headline, not softened into "the
+  resilience map improves connectivity."
 - **Phase 8:** done — `scripts/run_batch_experiment.py` runs the four
   policies from §31 across the 4 fixed scenarios or N randomized-geometry
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds
@@ -153,11 +157,11 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   packet-delivery-ratio improvement; treat "the resilience map improves
   connectivity" as unproven at current sample size, not as an established
   result — see `docs/experiments.md`.
-- **Relay allocation has no cap on how many UAVs it commits to relay
-  duty**, which can still occasionally starve task allocation of a free
-  UAV for a late-arriving PoI on dense randomized layouts (smaller effect
-  now than before the transit-cascade fix, but not eliminated) — a real,
-  understood mission-vs-connectivity tradeoff (PROJECT_CONTEXT.md §7).
+- ~~Relay allocation has no cap on how many UAVs it commits to relay
+  duty~~ — **fixed**: `config/planner.yaml::max_relay_fraction` (default
+  0.6) caps this. Mission completion on the randomized 30-seed sweep went
+  from 99.0% → 100%, matching the static baselines exactly. See
+  `docs/experiments.md`'s "The relay-commitment cap."
 - PX4/Gazebo physics work for one vehicle (`px4_bridge_node.py`), but the
   full 8-UAV swarm still runs on `uav_agent_node.py`'s fake kinematics -
   PX4's default topic namespace has no per-vehicle prefix, so

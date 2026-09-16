@@ -20,7 +20,17 @@ def _load_proactive_margin() -> float:
         return 2.0
 
 
+def _load_max_relay_fraction() -> float:
+    try:
+        from . import config
+
+        return config.load_max_relay_fraction()
+    except Exception:
+        return 0.6
+
+
 PROACTIVE_BATTERY_MARGIN = _load_proactive_margin()  # multiple of reserve_pct that triggers pre-positioning
+MAX_RELAY_FRACTION = _load_max_relay_fraction()  # cap on the share of the swarm committed to RELAY/BACKUP_RELAY
 
 
 class RelayAllocator:
@@ -47,16 +57,29 @@ class GraphRelayAllocator(RelayAllocator):
         self.proactive = proactive
 
     def allocate(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog) -> None:
-        self._repair_broken_paths(state, base_drain_rate, reserve_pct, log)
-        if self.proactive:
-            self._proactive_repositioning(state, reserve_pct, log)
+        # Cap how many *additional* UAVs this tick's relay logic may commit,
+        # so it can't starve task allocation of every free UAV chasing full
+        # connectivity (PROJECT_CONTEXT.md section 7's MissionUtility
+        # tradeoff - see docs/experiments.md's "Why mission completion is
+        # 95% instead of 100%" for the failure mode this fixes: on one
+        # scenario the old unbounded version committed all 8 UAVs to relay
+        # duty and left nothing to survey a late-arriving PoI).
+        alive = state.alive_uavs()
+        committed = sum(1 for u in alive if u.role in (Role.RELAY, Role.BACKUP_RELAY))
+        max_relays = max(1, int(len(alive) * MAX_RELAY_FRACTION))
+        budget = max(0, max_relays - committed)
 
-    def _candidates(self, state: SwarmState) -> list:
-        return [
+        budget = self._repair_broken_paths(state, base_drain_rate, reserve_pct, log, budget)
+        if self.proactive:
+            self._proactive_repositioning(state, reserve_pct, log, budget)
+
+    def _candidates(self, state: SwarmState, budget: int | None = None) -> list:
+        pool = [
             u
             for u in state.alive_uavs()
             if u.role in (Role.IDLE, Role.BACKUP_RELAY)
         ]
+        return pool if budget is None else pool[:budget]
 
     def _nearest_connected_point(self, state: SwarmState, from_pos: list[float]) -> list[float]:
         best = state.gcs_position
@@ -98,7 +121,9 @@ class GraphRelayAllocator(RelayAllocator):
             return False
         return dist(u.position, u.target) > 5.0
 
-    def _repair_broken_paths(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog) -> None:
+    def _repair_broken_paths(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog, budget: int) -> int:
+        """Returns the remaining budget after this pass, for
+        _proactive_repositioning to respect too."""
         disconnected_task_uavs = [
             u
             for u in state.alive_uavs()
@@ -107,10 +132,11 @@ class GraphRelayAllocator(RelayAllocator):
             and not self._gap_already_being_repaired(state, u.id)
             and not self._relay_still_in_transit(u)
         ]
-        if not disconnected_task_uavs:
-            return
+        if not disconnected_task_uavs or budget <= 0:
+            return budget
 
-        candidates = self._candidates(state)
+        candidates = self._candidates(state, budget)
+        budget_used_marker = len(candidates)
         # Tracks every relay target that's either already occupied (an
         # existing relay's parked position/target) or picked during this
         # tick's repair pass. Without the *existing* half of this, a later
@@ -133,6 +159,9 @@ class GraphRelayAllocator(RelayAllocator):
             self._repair_one_gap(
                 state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log, assigned_targets_this_tick
             )
+
+        consumed = budget_used_marker - len(candidates)
+        return budget - consumed
 
     def _deconflict_target(self, target: list[float], assigned_targets: list[list[float]]) -> list[float]:
         """Pushes `target` away from any target already claimed this tick
@@ -245,15 +274,15 @@ class GraphRelayAllocator(RelayAllocator):
             )
             chain_anchor = target
 
-    def _proactive_repositioning(self, state: SwarmState, reserve_pct: float, log: EventLog) -> None:
+    def _proactive_repositioning(self, state: SwarmState, reserve_pct: float, log: EventLog, budget: int) -> None:
         active_relays = [
             u for u in state.alive_uavs() if u.role in (Role.RELAY, Role.SURVEY_RELAY_HYBRID)
         ]
         fragile = [r for r in active_relays if r.battery < reserve_pct * PROACTIVE_BATTERY_MARGIN]
-        if not fragile:
+        if not fragile or budget <= 0:
             return
 
-        candidates = self._candidates(state)
+        candidates = self._candidates(state, budget)
         for relay in fragile:
             if not candidates:
                 break

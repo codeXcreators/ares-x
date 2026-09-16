@@ -129,24 +129,36 @@ connectivity-scoring bug that rewarded relays for parking near idle
 standby UAVs, a missing gradient that collapsed multi-hop chains back
 toward their anchor, and two relay-coordination bugs (target collisions
 and cascading rescue-relay dispatch) that randomized-geometry stress
-testing surfaced as 500+ collisions in a single run — full account in
-`docs/experiments.md`'s "Bugs found and fixed."
+testing surfaced as 500+ collisions in a single run. That same stress
+testing also found relay allocation had no upper bound on how many UAVs
+it would commit to relay duty, occasionally starving task allocation of a
+free UAV for a late-arriving PoI — fixed with a configurable commitment
+cap (`config/planner.yaml::max_relay_fraction`). Full account of all five
+fixes in `docs/experiments.md`'s "Bugs found and fixed" and "The
+relay-commitment cap."
 
 After those fixes, the proposed policy clearly wins on all four hand-built
 scenarios (mission completion, PDR, connectivity, recovery time, zero
-collisions). But a hand-built scenario set is small and hand-picked, so we
-built a second check: `ares/scenario_generator.py` produces genuinely
-randomized topologies per seed, and `scripts/statistical_analysis.py` runs
-a paired bootstrap CI and permutation test rather than trusting a raw mean
-across a few seeds. **Across 40 randomized seeds, only packet delivery
-ratio holds up as a statistically significant improvement (+3.6 points,
-p=0.001); connectivity availability's apparent gain (+2.3 points) has a
-confidence interval that comfortably includes zero (p=0.33), and mission
-completion, collisions, and overall score show no significant
-difference.** This is reported as the honest headline finding, not
-softened: the resilience map's benefit is real but narrower than the
-fixed-scenario table alone would suggest, and claiming a general
-connectivity improvement is not something this evidence supports yet.
+collisions) and matches the static baselines' 100% mission completion on
+a 30-seed randomized sweep, closing a gap that existed before the cap.
+But a hand-built scenario set is small and hand-picked, so we built a
+second check: `ares/scenario_generator.py` produces genuinely randomized
+topologies per seed, and `scripts/statistical_analysis.py` runs a paired
+bootstrap CI and permutation test rather than trusting a raw mean across a
+few seeds.
+
+**The one claim this project can defend under proper statistical testing
+is a packet-delivery-ratio improvement — not a general connectivity
+improvement.** Across 40 randomized seeds: packet delivery ratio improves
+by +4.1 points with p<0.001, a real and repeatable effect. Connectivity
+availability's apparent gain (+0.4 points in the raw mean) has a
+confidence interval that comfortably includes zero (p=0.85); mission
+completion, collisions, and overall score likewise show no significant
+difference. This is stated as the project's actual headline finding, not
+buried under a broader claim the evidence doesn't support: the
+resilience-potential-map's defensible contribution is that it improves
+*where* packets get delivered, not that it makes the swarm more broadly
+"resilient" in the connectivity sense its name suggests.
 Full numbers: `docs/experiments.md`.
 
 ## 7. Simulation Stack and What Remains
@@ -159,13 +171,16 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
   `ares_swarm_manager` and `ares_uav_agent` nodes run the same autonomy
   code over real topics; full 9-node graph launches and topic/type wiring
   is verified (`ros2 node info`).
-- **PX4 SITL / Gazebo (in progress):** `PX4-Autopilot` is cloned with full
-  submodules. `gz-harmonic` is building from source on the development
-  host (no prebuilt bottle for this OS version) — a multi-hour tail
-  dependency being tracked to completion, not silently dropped. The
-  integration seam is already defined: replace `ares_uav_agent`'s internal
-  kinematics with a uXRCE-DDS bridge to PX4's real telemetry topics; no
-  other module changes.
+- **PX4 SITL / Gazebo (working, single vehicle):** a real PX4 SITL `x500`
+  quadrotor, physics-simulated in Gazebo Sim 8.15, armed and flew to a
+  commanded `ares_msgs/UAVCommand` target through `ares_uav_agent/px4_bridge_node.py`,
+  settling within 1cm of the commanded point — the same message interface
+  `ares_swarm_manager` already uses for the fake-kinematics agent, so no
+  other module needed to change. **Not yet done:** multi-vehicle SITL (the
+  full swarm through real physics simultaneously) and a live
+  `ares_swarm_manager`-driven mission against the PX4 bridge — only a
+  manual test command has been run so far, not the actual allocator/relay
+  logic controlling real flight. See `docs/simulation.md`.
 
 ## 8. Why This Design Is Defensible
 
@@ -186,11 +201,22 @@ integration, Stage 1 validation runs on a lightweight internal kinematic
 
 ## 9. Stage 2 Priorities
 
-1. Re-tune resilience-map weights across scenario diversity, or make them
-   scenario-adaptive.
-2. Finish the PX4 SITL/Gazebo telemetry bridge once `gz-harmonic` finishes
-   building.
-3. Multi-hop chain reconstruction (current relay repair patches one gap at
-   a time; a scenario with multiple simultaneous gaps would stress this).
-4. A scenario generator with randomized geometry per seed, so the batch
-   experiment sweep is not just replaying four fixed layouts.
+1. **Multi-vehicle PX4 SITL** — fly the full swarm through real Gazebo
+   physics simultaneously, not one vehicle at a time.
+2. **A live `ares_swarm_manager`-driven mission against the PX4 bridge** —
+   real task/relay/recovery decisions controlling real flight, not a
+   manual test command.
+3. **Understand why the resilience map's connectivity benefit doesn't
+   clear statistical significance** — investigate whether more seeds firm
+   up the trend, or whether it's a genuinely marginal effect the current
+   design can't reliably produce.
+4. Re-tune resilience-map weights against the randomized scenario
+   distribution (with the statistical test as the acceptance gate, not
+   the raw mean) rather than the single `baseline` geometry they were
+   originally picked against.
+5. Sweep `max_relay_fraction` to find where the mission-completion /
+   connectivity-availability tradeoff actually sits, rather than the
+   single hand-picked default of 0.6.
+6. A learned link-quality predictor or formal connectivity-guarantee
+   analysis, if the team wants a research contribution beyond engineering
+   rigor — neither has been started.

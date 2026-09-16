@@ -8,14 +8,20 @@ from ares.relay import GraphRelayAllocator
 from ares.eventlog import EventLog
 
 
-def _wide_gap_state():
+def _wide_gap_state(num_backups: int = 8):
     """GCS-connected relay at x=50, a task UAV stranded at x=400, and a
     pool of idle backups near the GCS. comm_range=120 means a single relay
-    cannot bridge this gap - multi-hop chaining is required."""
+    cannot bridge this gap - multi-hop chaining is required.
+
+    num_backups defaults large enough that MAX_RELAY_FRACTION (section
+    "relay commitment cap") doesn't bind against the 3-relay chain this
+    gap needs - these tests are about hop-spacing correctness, not the
+    cap; test_relay_commitment_cap.py exercises the cap itself.
+    """
     state = SwarmState(gcs_position=[0, 0, 0])
     state.uavs["gcs_link"] = UAVState(id="gcs_link", position=[50, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.RELAY)
     state.uavs["surveyor"] = UAVState(id="surveyor", position=[400, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.SURVEYOR)
-    for i in range(4):
+    for i in range(num_backups):
         state.uavs[f"backup_{i}"] = UAVState(id=f"backup_{i}", position=[0, 10 * i, 0], home_position=[0, 0, 0], comm_range=120, role=Role.IDLE)
     state.connected_to_gcs = {"gcs_link"}
     return state
@@ -51,7 +57,8 @@ def test_single_hop_gap_still_uses_exactly_one_relay():
     state = SwarmState(gcs_position=[0, 0, 0])
     state.uavs["gcs_link"] = UAVState(id="gcs_link", position=[50, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.RELAY)
     state.uavs["surveyor"] = UAVState(id="surveyor", position=[140, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.SURVEYOR)
-    state.uavs["backup_0"] = UAVState(id="backup_0", position=[0, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.IDLE)
+    for i in range(3):
+        state.uavs[f"backup_{i}"] = UAVState(id=f"backup_{i}", position=[0, i, 0], home_position=[0, 0, 0], comm_range=120, role=Role.IDLE)
     state.connected_to_gcs = {"gcs_link"}
 
     GraphRelayAllocator().allocate(state, base_drain_rate=0.03, reserve_pct=20.0, log=EventLog())
