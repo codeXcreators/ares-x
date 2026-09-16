@@ -140,7 +140,11 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   contribution — a provable, algorithm-independent lower bound on relay
   count (`ares/connectivity_bounds.py`), empirically validated with zero
   violations across 190 real gap-repair events — is in
-  `docs/connectivity_analysis.md`.
+  `docs/connectivity_analysis.md`. A third (`ares/link_predictor.py`,
+  PROJECT_CONTEXT.md §34 Option B) is an honestly-reported **negative**
+  result: a learned link-quality predictor, properly trained and
+  evaluated, loses to a naive baseline by 14.2% and is not wired into the
+  system — see `docs/link_predictor_analysis.md`.
 - **Phase 8:** done — `scripts/run_batch_experiment.py` runs the four
   policies from §31 across the 4 fixed scenarios or N randomized-geometry
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds

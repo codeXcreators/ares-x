@@ -200,6 +200,24 @@ gap-repair events**, with the deployed algorithm averaging 98.2% chain
 efficiency against the theoretical optimum. Full derivation, proof, and
 validation results: `docs/connectivity_analysis.md`.
 
+## 7b. Learned Link-Quality Predictor — an Honest Negative Result
+
+PROJECT_CONTEXT.md §34 Option B names this directly: predict near-future
+link quality from position, velocity, and history. Built and evaluated
+properly (ridge-regularized polynomial regression, trained on 343,907
+real simulator-generated examples, tested on 10 fully held-out episodes)
+against the correct bar — a naive "distance won't change" baseline — **it
+lost, by 14.2%, consistently across four orders of magnitude of
+regularization strength.** Root cause: UAVs move in straight lines
+between task reassignments but change direction abruptly and often,
+and a rate-based extrapolation systematically overshoots at exactly those
+moments. It is not wired into the relay allocator, because doing so would
+make its decisions worse, not better — exactly the failure mode
+PROJECT_CONTEXT.md §34's "expose AI as an optional layer so failure never
+prevents a safe mission" anticipates. Full writeup, including a real bug
+found and fixed along the way (a standardization step that silently
+deleted the model's intercept), in `docs/link_predictor_analysis.md`.
+
 ## 8. Why This Design Is Defensible
 
 - **Deterministic first** (§20/§34): every algorithm shipped is
