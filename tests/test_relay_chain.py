@@ -56,7 +56,9 @@ def test_single_hop_gap_still_uses_exactly_one_relay():
     single relay can already bridge."""
     state = SwarmState(gcs_position=[0, 0, 0])
     state.uavs["gcs_link"] = UAVState(id="gcs_link", position=[50, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.RELAY)
-    state.uavs["surveyor"] = UAVState(id="surveyor", position=[140, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.SURVEYOR)
+    # genuinely out of range of gcs_link (120m gap > 102m effective range),
+    # not just manually marked disconnected while actually in range
+    state.uavs["surveyor"] = UAVState(id="surveyor", position=[170, 0, 0], home_position=[0, 0, 0], comm_range=120, role=Role.SURVEYOR)
     for i in range(3):
         state.uavs[f"backup_{i}"] = UAVState(id=f"backup_{i}", position=[0, i, 0], home_position=[0, 0, 0], comm_range=120, role=Role.IDLE)
     state.connected_to_gcs = {"gcs_link"}

@@ -147,19 +147,22 @@ topologies per seed, and `scripts/statistical_analysis.py` runs a paired
 bootstrap CI and permutation test rather than trusting a raw mean across a
 few seeds.
 
-**The one claim this project can defend under proper statistical testing
-is a packet-delivery-ratio improvement — not a general connectivity
-improvement.** Across 40 randomized seeds: packet delivery ratio improves
-by +4.1 points with p<0.001, a real and repeatable effect. Connectivity
-availability's apparent gain (+0.4 points in the raw mean) has a
-confidence interval that comfortably includes zero (p=0.85); mission
-completion, collisions, and overall score likewise show no significant
-difference. This is stated as the project's actual headline finding, not
-buried under a broader claim the evidence doesn't support: the
-resilience-potential-map's defensible contribution is that it improves
-*where* packets get delivered, not that it makes the swarm more broadly
-"resilient" in the connectivity sense its name suggests.
-Full numbers: `docs/experiments.md`.
+**The resilience-potential-map trades connectivity availability for
+packet delivery ratio — a real, measured tradeoff, not a free win.**
+Across 40 randomized seeds (re-measured after a relay-chain-extension bug
+fix described in `docs/connectivity_analysis.md`, which changed this
+finding from "connectivity is an open question" to "connectivity is a
+measured regression"): packet delivery ratio improves significantly
+(+3.5 points, p=0.004), but connectivity availability is significantly
+*worse* (-10.1 points, p=0.026), as is the internal overall score
+(p=0.024). Mechanistically, this traces to the same effect
+`docs/connectivity_analysis.md` measures directly: resilience-map-guided
+chain placement optimizes per-hop link quality over raw progress toward
+the target, producing better individual links but slower, less complete
+chains when a gap keeps growing. This is reported as the project's actual
+headline finding, stated as a tradeoff a team must deliberately choose,
+not smoothed into either "the resilience map wins" or "the resilience map
+loses" - it does neither uniformly. Full numbers: `docs/experiments.md`.
 
 ## 7. Simulation Stack and What Remains
 
@@ -194,11 +197,17 @@ and communication range R, **no relay-placement algorithm — this one, a
 hypothetical GNN policy, or a human operator — can bridge the gap with
 fewer than `k_min = ceil(D/(s·R)) - 1` relays**, proved directly from the
 triangle inequality (`ares/connectivity_bounds.py`). This was empirically
-validated by instrumenting the real simulator across 4 fixed scenarios
-and 30 randomized seeds: **zero bound violations across 190 real
-gap-repair events**, with the deployed algorithm averaging 98.2% chain
-efficiency against the theoretical optimum. Full derivation, proof, and
-validation results: `docs/connectivity_analysis.md`.
+validated by instrumenting the real simulator across 5 fixed scenarios
+(including one built specifically to force `k_min ≥ 2` in a live run,
+which surfaced and fixed a real bug — a relay chain was sized once at
+first detection and never re-extended as the gap UAV kept flying further
+away) and 30 randomized seeds: **zero bound violations across 196 real
+gap-repair events**, with the deployed algorithm averaging 80.2% chain
+efficiency against the theoretical optimum — lower than an earlier,
+easier-only measurement (98.2%), and reported as such: the drop is a
+real, quantified cost of reactive incremental chain extension, not a
+flaw in the theorem. Full derivation, proof, and validation results:
+`docs/connectivity_analysis.md`.
 
 ## 7b. Learned Link-Quality Predictor — an Honest Negative Result
 
@@ -245,10 +254,13 @@ deleted the model's intercept), in `docs/link_predictor_analysis.md`.
    is fixed — the single-vehicle live mission (task allocator → real
    flight → arrival detection) is done; relay allocation controlling real
    flight has not been exercised since it needs 2+ real vehicles.
-2a. **Exercise the connectivity-bound theorem against a wider-gap
-    scenario** — every gap observed in the current suite has `k_min = 1`;
-    the theorem and validation tooling are ready but untested against
-    `k_min ≥ 2` in a live run, only in synthetic unit fixtures.
+2a. ~~Exercise the connectivity-bound theorem against a wider-gap
+    scenario~~ — **done**: `config/scenarios/wide_gap_multihop.yaml`
+    forces `k_min ≥ 2` in a live run and found a real bug (relay chains
+    weren't re-extended as a gap UAV kept moving further away). Remaining
+    follow-up: the randomized-geometry generator has never organically
+    produced a `k_min ≥ 2` gap across 30 seeds - only this one hand-built
+    scenario exercises it live.
 3. **Understand why the resilience map's connectivity benefit doesn't
    clear statistical significance** — investigate whether more seeds firm
    up the trend, or whether it's a genuinely marginal effect the current

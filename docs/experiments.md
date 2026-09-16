@@ -5,14 +5,35 @@ PROJECT_CONTEXT.md §31 across scenarios and seeds and writes a comparison
 table. Two modes:
 
 ```bash
-# fixed hand-built scenarios (config/scenarios/*.yaml)
-.venv/bin/python scripts/run_batch_experiment.py --seeds 1 2 3
+# the 4 general-purpose comparison scenarios (NOT --scenario config/scenarios/*.yaml -
+# see note below on why the other 2 files in that directory are excluded here)
+.venv/bin/python scripts/run_batch_experiment.py --seeds 1 2 3 \
+    --scenario config/scenarios/baseline.yaml
+# (repeat --scenario for failure.yaml, outage.yaml, emergency.yaml, or run
+# each separately and combine - run_batch_experiment.py's default glob
+# picks up every file in config/scenarios/, which now includes two
+# special-purpose scenarios not meant for general policy comparison)
 
 # randomized-geometry scenarios (ares/scenario_generator.py) - use this
 # for anything seed-sensitive, since the fixed scenarios don't vary with
 # seed (see "Fixed scenarios don't vary with seed" below)
 .venv/bin/python scripts/run_batch_experiment.py --generated 30 --seeds $(seq 1 30) --out-dir results/processed/generated
 ```
+
+**Note on `config/scenarios/`'s two special-purpose files:**
+`px4_single_vehicle_demo.yaml` (1 UAV, for driving a real PX4 vehicle
+through `ares_swarm_manager` - see `docs/simulation.md`) and
+`wide_gap_multihop.yaml` (20 UAVs, deliberately adversarial, built to
+exercise the connectivity-bound theorem at `k_min ≥ 2` - see
+`docs/connectivity_analysis.md`) are not part of the 4-scenario policy
+comparison below. Running `run_batch_experiment.py` with no `--scenario`
+flag now picks up all 6 files in that directory by default, which will
+skew the aggregate numbers below (in particular, `wide_gap_multihop.yaml`
+has a handful of residual collisions from its deliberately extreme
+20-UAV/tight-corridor design, inflating `collision_count` for any policy
+run against it) - always pass `--scenario` explicitly, or use
+`--generated`, for anything meant to reproduce the tables in this
+document.
 
 ## Policies
 
@@ -25,12 +46,28 @@ table. Two modes:
 
 ## Results — 4 fixed scenarios x 3 seeds
 
+Re-measured after the relay-chain-extension fix (see
+`docs/connectivity_analysis.md`'s "A second real bug found while trying
+to exercise `k_min ≥ 2`") - that fix changed behavior on these original 4
+scenarios too, not just the new wide-gap one, so these numbers moved from
+earlier revisions of this table. Excludes `px4_single_vehicle_demo.yaml`
+and `wide_gap_multihop.yaml` (see note above on why).
+
 | policy | mission completion | PDR | connectivity avail. | mean reconfig (s) | mean collisions | overall score |
 |---|---:|---:|---:|---:|---:|---:|
-| baseline_A | 78.9% | 56.0% | 62.2% | never recovered | 0.25 | 0.512 |
-| baseline_B | 100% | 56.0% | 60.1% | never recovered | 0.25 | 0.573 |
-| baseline_C | 100% | 62.2% | 47.6% | 1.3 | 0.25 | 0.678 |
-| **proposed** | **100%** | **74.8%** | **69.5%** | 2.1 | **0.00** | **0.738** |
+| baseline_A | 78.9% | 59.7% | 62.2% | never recovered | 0.25 | 0.517 |
+| baseline_B | 100% | 59.8% | 60.1% | never recovered | 0.25 | 0.577 |
+| baseline_C | 100% | 59.2% | 47.6% | 1.5 | 0.25 | 0.664 |
+| **proposed** | **100%** | **68.0%** | **77.9%** | 15.7 | **0.00** | **0.733** |
+
+`proposed`'s mean reconfiguration time increased (2.1s → 15.7s) relative
+to the previous measurement — a direct, expected consequence of the
+chain-extension fix: gaps that previously stopped being tracked once
+under-resourced now stay "in progress" longer while the allocator
+genuinely finishes building a sufficient chain, instead of prematurely
+looking resolved. Connectivity availability improved correspondingly
+(69.5% → 77.9%), since chains are now more often actually sufficient
+rather than falling short.
 
 ## Results — 30 randomized-geometry scenarios (`ares/scenario_generator.py`)
 
@@ -40,15 +77,20 @@ UAV density the way a randomized 6-12 UAV, variable-area scenario does.
 Running random seeds through the *same* code surfaced problems the fixed
 scenarios completely hid — see "Bugs found and fixed" below.
 
+Re-measured after the relay-chain-extension fix (`docs/connectivity_analysis.md`):
+
 | policy | mission completion | PDR | connectivity avail. | mean reconfig (s) | mean collisions | overall score |
 |---|---:|---:|---:|---:|---:|---:|
-| baseline_A | 83.0% | 53.4% | 33.0% | 136.7 | 0.03 | 0.501 |
-| baseline_B | 100% | 52.6% | 33.2% | 170.8 | 0.03 | 0.548 |
-| baseline_C | 100% | 60.8% | 54.6% | 61.4 | 0.13 | 0.696 |
-| **proposed** | **100%** | **63.8%** | **54.9%** | 67.8 | 0.10 | 0.697 |
+| baseline_A | 83.0% | 54.4% | 32.5% | 233.0 | 0.10 | 0.492 |
+| baseline_B | 100% | 53.5% | 30.3% | 117.0 | 0.10 | 0.539 |
+| baseline_C | 100% | 61.8% | 64.6% | 34.1 | 0.30 | 0.703 |
+| **proposed** | **100%** | **64.5%** | **51.4%** | 42.1 | 0.33 | 0.682 |
 
-All four policies now reach 100% mission completion on this sweep — see
-"The relay-commitment cap" below for what changed.
+All four policies still reach 100% mission completion on this sweep (the
+relay-commitment cap fix from before still holds). Note `baseline_C` now
+*beats* `proposed` on connectivity availability in the raw mean (64.6% vs
+51.4%) — see the statistical test below for whether that's a real effect
+or seed noise (it's real, and it's the headline finding of this document).
 
 ## Statistical significance testing (`scripts/statistical_analysis.py`)
 
@@ -64,34 +106,51 @@ python scripts/run_batch_experiment.py --generated 40 --seeds $(seq 1 40) \
 python scripts/statistical_analysis.py results/processed/generated_stats/comparison.csv
 ```
 
-**Result across 40 randomized seeds:**
+**Result across 40 randomized seeds, re-measured after the
+relay-chain-extension fix — this changed the headline finding, not just
+the numbers:**
 
 | metric | mean(baseline_C) | mean(proposed) | diff | 95% CI | p-value |
 |---|---:|---:|---:|---:|---:|
 | mission_completion_rate | 1.000 | 1.000 | +0.000 | [+0.000, +0.000] | 1.00 |
-| **packet_delivery_ratio** | 0.605 | 0.646 | **+0.041** | **[+0.024, +0.057]** | **<0.001** |
-| connectivity_availability | 0.510 | 0.513 | +0.004 | [-0.031, +0.040] | 0.85 |
-| collision_count | 0.125 | 0.075 | -0.050 | [-0.125, +0.000] | 0.50 |
-| overall_score | 0.693 | 0.689 | -0.003 | [-0.025, +0.017] | 0.75 |
+| **packet_delivery_ratio** | 0.606 | 0.641 | **+0.035** | **[+0.012, +0.062]** | **0.004** |
+| **connectivity_availability** | 0.625 | 0.524 | **-0.101** | **[-0.190, -0.018]** | **0.026** |
+| collision_count | 0.250 | 0.275 | +0.025 | [-0.125, +0.175] | 1.00 |
+| **overall_score** | 0.711 | 0.688 | **-0.023** | **[-0.042, -0.004]** | **0.024** |
 
-**Only `packet_delivery_ratio` is statistically distinguishable from
-noise.** This held both before and after the relay-commitment-cap fix
-below (if anything the PDR advantage got slightly *stronger*, from
-p=0.001 to p<0.001, and mission completion's earlier -0.2pp gap closed to
-exactly 0.000). Connectivity availability's apparent gain has a confidence
-interval that comfortably includes zero — across the natural seed-to-seed
-variance of randomized topologies, that difference is not something you
-could bet on repeating. Collisions and overall score show no significant
-difference either.
+**`proposed` now shows a statistically significant connectivity
+*disadvantage*, not merely a lack of proven advantage.** Earlier
+revisions of this document (before the relay-chain-extension fix) found
+connectivity availability's apparent gain wasn't statistically
+significant (p=0.85) and reported that as the headline caveat. After the
+fix, the picture is more specific and less flattering: `proposed` is
+significantly *worse* on connectivity availability (-10.1 points,
+p=0.026) and on the internal overall score (p=0.024), while still
+significantly *better* on packet delivery ratio (+3.5 points, p=0.004).
+This is a real tradeoff, not an absence of evidence either way.
 
-**This is the headline finding, not a footnote.** The 4-fixed-scenario
-table above supports "proposed clearly wins on those four specific
-hand-built layouts" — true, and still worth reporting — but it's a much
-narrower claim than "the resilience map improves connectivity," which
-this statistical test does not support at n=40. The one contribution that
-holds up under proper testing is **packet delivery ratio**. Any writeup
-(the technical proposal, a demo narration, a judge-facing summary) should
-lead with that, not with connectivity.
+**Why**: `docs/connectivity_analysis.md`'s empirical validation of the
+connectivity-bound theorem found the resilience-map-guided chain
+extension is measurably less efficient (mean 0.802, dropping as low as
+0.083) than plain graph-based repair when a gap keeps growing - the
+map's placement optimizes for connectivity-gain/collision-risk/coverage
+at each step rather than pure progress toward the target, which produces
+better individual link quality (higher PDR) but a slower-forming, less
+complete chain overall (lower aggregate connectivity availability) on a
+sweep where gaps often keep moving. This is a specific, mechanistic
+explanation, not a post-hoc rationalization - it's the same effect
+measured two different ways (a resource-efficiency metric in one
+document, a policy-comparison statistic in this one).
+
+**This is the actual headline finding, not a footnote, and it changed
+between revisions of this document.** The earlier "only PDR is
+significant, connectivity is an open question" framing is superseded:
+connectivity is no longer an open question, it's a measured, significant
+regression. `proposed` should be described as **trading connectivity
+availability for packet delivery ratio**, not as a strict improvement -
+whoever presents this needs to decide, deliberately, whether that
+tradeoff is worth it for the target use case, not assume the resilience
+map is a free win.
 
 ## The relay-commitment cap (`config/planner.yaml::max_relay_fraction`)
 

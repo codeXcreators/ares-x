@@ -54,9 +54,19 @@ class Simulator:
         sc = self.scenario
         state = SwarmState(time=0.0, gcs_position=list(sc.gcs_position))
 
+        # Spread radius must grow with swarm size, or adjacent UAVs on a
+        # fixed-radius circle pack closer together as more are added - a
+        # fixed 15m radius was fine up to ~10 UAVs but produced genuine
+        # t=0 collisions (adjacent chord < COLLISION_DISTANCE_M) at 20,
+        # discovered building config/scenarios/wide_gap_multihop.yaml.
+        # Sized so adjacent spawn spacing clears MIN_SAFE_SEPARATION_M,
+        # not just the harder collision threshold, with margin.
+        from .safety import MIN_SAFE_SEPARATION_M
+
+        spread = max(15.0, (MIN_SAFE_SEPARATION_M * 1.5 * sc.uav_count) / (2 * math.pi))
+
         for i in range(sc.uav_count):
             angle = 2 * math.pi * i / sc.uav_count
-            spread = 15.0
             pos = [
                 sc.gcs_position[0] + spread * math.cos(angle),
                 sc.gcs_position[1] + spread * math.sin(angle),

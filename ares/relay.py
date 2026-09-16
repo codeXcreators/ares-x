@@ -94,20 +94,26 @@ class GraphRelayAllocator(RelayAllocator):
                 best = u.position
         return best
 
-    def _gap_already_being_repaired(self, state: SwarmState, gap_uav_id: str) -> bool:
-        """True if some relay is already en route for this gap (has
-        current_task == 'relay_for::<gap_uav_id>') and hasn't reconnected
-        it yet. Without this check, a gap that's still disconnected next
-        tick (because the relay assigned to it hasn't physically arrived
-        yet) looks exactly like a brand-new failure and gets a *second*
-        relay dispatched to nearly the same spot, then a third the tick
-        after, piling up UAVs on top of each other until the first one
-        finally lands (see docs/experiments.md's "Bugs found and fixed")."""
+    def _relays_committed_to_gap(self, state: SwarmState, gap_uav_id: str) -> list:
+        """Every relay already dispatched for this gap (current_task ==
+        'relay_for::<gap_uav_id>'), regardless of whether it's arrived
+        yet. Used two ways: (1) to avoid re-dispatching a *duplicate*
+        relay onto the same spot while the first is still in transit (see
+        docs/experiments.md's "Bugs found and fixed"), and (2) to detect
+        when the existing chain has become *insufficient* because the gap
+        UAV kept moving further away after the chain was first sized -
+        target-seeking movement continues regardless of connectivity
+        status, so a UAV flying to a far PoI can outgrow a chain that was
+        correctly sized at the moment it first disconnected. Without
+        re-checking sufficiency here, the chain is sized once and never
+        extended even as the gap widens - see
+        docs/connectivity_analysis.md's discovery of this while trying to
+        exercise the k_min>=2 case in a live scenario."""
         task_marker = f"relay_for::{gap_uav_id}"
-        return any(
-            u.current_task == task_marker and u.role in (Role.RELAY,)
-            for u in state.alive_uavs()
-        )
+        return [
+            u for u in state.alive_uavs()
+            if u.current_task == task_marker and u.role == Role.RELAY
+        ]
 
     def _relay_still_in_transit(self, u) -> bool:
         """A RELAY UAV just dispatched to a post is, by construction,
@@ -121,18 +127,46 @@ class GraphRelayAllocator(RelayAllocator):
             return False
         return dist(u.position, u.target) > 5.0
 
+    def _additional_hops_needed(self, chain_tail: list[float], gap_pos: list[float], comm_range: float) -> int:
+        """Unlike _hops_needed (which always returns >= 1, correct only
+        when called on a point already confirmed out of range - see its
+        docstring and ares/connectivity_bounds.py), this checks
+        sufficiency FIRST: 0 means the chain tail can already reach the
+        gap directly (nothing more to deploy), only calling into
+        _hops_needed's chain-length math when a genuine shortfall exists."""
+        effective_range = max(comm_range * CHAIN_SAFETY_FACTOR, 1.0)
+        if dist(chain_tail, gap_pos) <= effective_range:
+            return 0
+        return self._hops_needed(chain_tail, gap_pos, comm_range)
+
     def _repair_broken_paths(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog, budget: int) -> int:
         """Returns the remaining budget after this pass, for
         _proactive_repositioning to respect too."""
-        disconnected_task_uavs = [
-            u
-            for u in state.alive_uavs()
-            if u.role in (Role.SURVEYOR, Role.SURVEY_RELAY_HYBRID, Role.RELAY)
-            and u.id not in state.connected_to_gcs
-            and not self._gap_already_being_repaired(state, u.id)
-            and not self._relay_still_in_transit(u)
-        ]
-        if not disconnected_task_uavs or budget <= 0:
+        approx_range = state.alive_uavs()[0].comm_range if state.alive_uavs() else 120.0
+        gaps_needing_work = []
+        for u in state.alive_uavs():
+            if u.role not in (Role.SURVEYOR, Role.SURVEY_RELAY_HYBRID, Role.RELAY):
+                continue
+            if u.id in state.connected_to_gcs:
+                continue
+            if self._relay_still_in_transit(u):
+                continue
+            existing = self._relays_committed_to_gap(state, u.id)
+            if existing:
+                # extend from the *planned* end of the existing chain
+                # (target, not live position - a relay still flying there
+                # is already "spoken for") rather than restarting from the
+                # true nearest-connected point, which wouldn't see an
+                # in-transit relay as connected yet and would duplicate it
+                chain_tail = min((r.target or r.position for r in existing), key=lambda p: dist(p, u.position))
+            else:
+                chain_tail = self._nearest_connected_point(state, u.position)
+
+            shortfall = self._additional_hops_needed(chain_tail, u.position, approx_range)
+            if shortfall > 0:
+                gaps_needing_work.append((u, chain_tail, existing, shortfall))
+
+        if not gaps_needing_work or budget <= 0:
             return budget
 
         candidates = self._candidates(state, budget)
@@ -152,12 +186,12 @@ class GraphRelayAllocator(RelayAllocator):
             for u in state.alive_uavs()
             if u.role == Role.RELAY and u.target
         ]
-        for gap_uav in disconnected_task_uavs:
+        for gap_uav, chain_tail, existing, shortfall in gaps_needing_work:
             if not candidates:
                 break
-            anchor = self._nearest_connected_point(state, gap_uav.position)
             self._repair_one_gap(
-                state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log, assigned_targets_this_tick
+                state, chain_tail, gap_uav, candidates, base_drain_rate, reserve_pct, log,
+                assigned_targets_this_tick, already_placed=len(existing), shortfall=shortfall,
             )
 
         consumed = budget_used_marker - len(candidates)
@@ -208,14 +242,30 @@ class GraphRelayAllocator(RelayAllocator):
         span = dist(anchor, gap_point)
         return max(1, math.ceil(span / effective_range) - 1)
 
-    def _repair_one_gap(self, state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log, assigned_targets_this_tick) -> None:
+    def _repair_one_gap(self, state, anchor, gap_uav, candidates, base_drain_rate, reserve_pct, log,
+                         assigned_targets_this_tick, already_placed: int = 0, shortfall: int | None = None) -> None:
         """Repairs the path to `gap_uav`, placing a *chain* of relays when
         the gap is wider than one comm-range hop (section 9's requirement
-        to rebuild the graph, not just patch the nearest single link)."""
-        approx_range = candidates[0].comm_range if candidates else 120.0
-        hops_needed = min(self._hops_needed(anchor, gap_uav.position, approx_range), len(candidates))
+        to rebuild the graph, not just patch the nearest single link).
 
+        `anchor` here is already the correct starting point for this
+        pass - either the true nearest connected point (no chain exists
+        yet) or the planned end of an already-deployed partial chain
+        (`_repair_broken_paths` resolves which). `already_placed` is only
+        used for hop-count display in the log; `shortfall` is exactly how
+        many *new* relays this call should place, already computed by the
+        caller via `_additional_hops_needed` - a UAV can keep flying
+        further from its chain after the chain was first sized (e.g.
+        toward a distant PoI; connectivity status doesn't pause
+        target-seeking movement), so a chain correctly sized at first
+        detection can become insufficient later, and this shortfall-based
+        extension is what lets it catch up instead of staying
+        permanently undersized.
+        """
+        hops_needed = shortfall if shortfall is not None else self._hops_needed(anchor, gap_uav.position, candidates[0].comm_range if candidates else 120.0)
+        hops_needed = min(hops_needed, len(candidates))
         chain_anchor = anchor
+
         for hop_index in range(hops_needed):
             if not candidates:
                 return
@@ -262,7 +312,8 @@ class GraphRelayAllocator(RelayAllocator):
             state.role_changes += 1
             candidates.remove(chosen)
 
-            hop_note = f" [hop {hop_index+1}/{hops_needed}]" if hops_needed > 1 else ""
+            total_hops = already_placed + hops_needed
+            hop_note = f" [hop {already_placed + hop_index + 1}/{total_hops}]" if total_hops > 1 else ""
             log.emit(
                 state.time,
                 "RELAY_ASSIGNMENT",

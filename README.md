@@ -75,10 +75,12 @@ and relay allocator react to the resulting graph state each timestep. The
 `docs/experiments.md` for the actual (not cherry-picked) comparison
 against static baselines — the resilience-potential-map policy wins
 clearly on the 4 hand-built scenarios, but under proper statistical
-testing across 40 randomized-geometry seeds, only its **packet delivery
-ratio** improvement is significant (p<0.001); its apparent connectivity
-gain is not (p=0.85). That narrower, defensible claim is the project's
-actual headline finding, not a footnote.
+testing across 40 randomized-geometry seeds it **trades connectivity
+availability for packet delivery ratio**: PDR improves significantly
+(p=0.004), but connectivity availability is significantly *worse*
+(-10.1 points, p=0.026), not just "not proven better" — a real,
+measured tradeoff a team has to deliberately choose, reported as the
+project's actual headline finding.
 
 ## Architecture
 
@@ -130,17 +132,21 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   planning, dynamic relay allocation, fault recovery, emerging-priority PoIs.
 - **Phase 7:** done — resilience potential map (`resilience.py`), proactive
   pre-positioning, multi-hop chain repair, and a relay-commitment cap all
-  implemented. Clearly wins on all 4 hand-built scenarios after five bug
-  fixes (see `docs/experiments.md`), but a **paired statistical test
-  across 40 randomized-geometry seeds only confirms a significant
-  improvement in packet delivery ratio** (p<0.001) — connectivity
-  availability's apparent gain does not clear statistical significance
-  (p=0.85). Reported as the honest headline, not softened into "the
-  resilience map improves connectivity." A second, independent research
+  implemented. Clearly wins on all 4 hand-built scenarios after several
+  real bug fixes along the way (see `docs/experiments.md` and
+  `docs/connectivity_analysis.md`), but a **paired statistical test
+  across 40 randomized-geometry seeds shows it trades connectivity
+  availability for packet delivery ratio**: PDR significantly better
+  (p=0.004), connectivity availability significantly *worse* (-10.1
+  points, p=0.026) - a real measured tradeoff, not an unproven-but-maybe
+  win. Reported as the honest headline, not softened either direction.
+  A second, independent research
   contribution — a provable, algorithm-independent lower bound on relay
   count (`ares/connectivity_bounds.py`), empirically validated with zero
-  violations across 190 real gap-repair events — is in
-  `docs/connectivity_analysis.md`. A third (`ares/link_predictor.py`,
+  violations across 196 real gap-repair events (including a scenario
+  built specifically to force `k_min ≥ 2`, which found and fixed a real
+  bug: relay chains weren't re-extended as a gap UAV kept moving further
+  away) — is in `docs/connectivity_analysis.md`. A third (`ares/link_predictor.py`,
   PROJECT_CONTEXT.md §34 Option B) is an honestly-reported **negative**
   result: a learned link-quality predictor, properly trained and
   evaluated, loses to a naive baseline by 14.2% and is not wired into the
