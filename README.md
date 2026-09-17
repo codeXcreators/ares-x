@@ -16,7 +16,7 @@ outcomes.
 | Layer | What it is | Status |
 |---|---|---|
 | `ares/` | Pure-Python offline simulator: kinematics + comm graph + allocator/relay/recovery/safety | **Working** — this is the source of truth, fully tested |
-| `ros2_ws/` | The same autonomy code (`ares/`) wrapped in real ROS 2 nodes (`ares_msgs`, `ares_swarm_manager`, `ares_uav_agent`) talking over real topics | **Working** — builds clean, all nodes launch, topic graph verified |
+| `ros2_ws/` | The same autonomy code (`ares/`) wrapped in real ROS 2 nodes (`ares_msgs`, `ares_swarm_manager`, `ares_uav_agent`) talking over real topics | **Working** — builds clean from a fresh `rm -rf build install log`, all nodes launch, topic graph verified via a repeatable check (`scripts/ros2_smoke_test.sh`), not just a one-off manual session |
 | `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **Working end-to-end for one vehicle** — `ares_swarm_manager`'s real task allocator flew a real PX4 vehicle to a real PoI through Gazebo physics and correctly detected arrival, not just a manual test command. 3-vehicle Gazebo spawn + telemetry also proven; the ROS2 *control* path for vehicles beyond the first hit one specific, unresolved DDS bug (see `docs/simulation.md`) |
 
 The autonomy code (`ares/allocator.py`, `relay.py`, `recovery.py`,
@@ -149,8 +149,12 @@ policy later without touching `sim.py` or the ROS 2 nodes.
   away) — is in `docs/connectivity_analysis.md`. A third (`ares/link_predictor.py`,
   PROJECT_CONTEXT.md §34 Option B) is an honestly-reported **negative**
   result: a learned link-quality predictor, properly trained and
-  evaluated, loses to a naive baseline by 14.2% and is not wired into the
-  system — see `docs/link_predictor_analysis.md`.
+  evaluated, loses to a naive baseline by 14.2%, and is deliberately kept
+  out of any allocator decision — see `docs/link_predictor_analysis.md`.
+  It is wired into the live `Simulator` as an opt-in diagnostic observer
+  (`enable_link_predictor_diagnostics=True`, off by default) so its
+  predictions vs. actual PDR are runtime-observable, not untouched dead
+  code — see `scripts/run_link_predictor_diagnostics.py`.
 - **Phase 8:** done — `scripts/run_batch_experiment.py` runs the four
   policies from §31 across the 4 fixed scenarios or N randomized-geometry
   scenarios (`--generated N`, via `ares/scenario_generator.py`, so seeds

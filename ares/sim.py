@@ -32,11 +32,21 @@ POI_ARRIVAL_RADIUS_M, CHARGE_RATE_PCT_PER_S = _load_sim_constants()
 
 
 class Simulator:
-    def __init__(self, scenario: Scenario, task_allocator=None, relay_allocator=None):
+    def __init__(self, scenario: Scenario, task_allocator=None, relay_allocator=None,
+                 enable_link_predictor_diagnostics: bool = False):
         """`task_allocator`/`relay_allocator` default to the proposed
         dynamic, communication-aware policies. Pass alternate
         implementations (see `ares.baselines`) to run the Baseline A/B/C
-        comparisons from section 31 without duplicating the simulator."""
+        comparisons from section 31 without duplicating the simulator.
+
+        `enable_link_predictor_diagnostics`: opt-in, off by default. Loads
+        the trained `LinkQualityPredictor` (ares/link_predictor.py, Phase B1)
+        and records its per-link prediction alongside the actual PDR each
+        tick, purely for comparison/monitoring (`self.link_quality_predictions`).
+        This does NOT feed into any allocator decision - the predictor is a
+        documented negative result (loses to a naive baseline by 14.2%, see
+        docs/link_predictor_analysis.md) and stays out of the decision path;
+        this only makes it observable at runtime instead of untouched dead code."""
         self.scenario = scenario
         self.rng = random.Random(scenario.seed)
         self.state = self._init_state()
@@ -49,6 +59,16 @@ class Simulator:
         self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max)
         self._events_processed = 0
         self.battery_reserve_violations = 0
+
+        self.link_predictor = None
+        self.link_quality_predictions: dict = {}
+        self._prev_link_distance: dict = {}
+        if enable_link_predictor_diagnostics:
+            import os
+            from .link_predictor import LinkQualityPredictor
+
+            weights_path = os.path.join(os.path.dirname(__file__), "link_predictor_weights.json")
+            self.link_predictor = LinkQualityPredictor.load(weights_path)
 
     def _init_state(self) -> SwarmState:
         sc = self.scenario
@@ -200,6 +220,37 @@ class Simulator:
             u.current_task = None
             u.target = None
 
+    def _update_link_predictions(self, dt: float) -> None:
+        """Diagnostic-only: record the trained predictor's PDR estimate next
+        to the actual PDR for every current link. Never consulted by
+        relay.py/allocator.py - see the constructor docstring."""
+        predictor = self.link_predictor
+        if predictor is None:
+            return
+        state = self.state
+        predictions = {}
+        for (a, b), lk in state.links.items():
+            prev_d = self._prev_link_distance.get((a, b), lk.distance)
+            rate = (lk.distance - prev_d) / max(dt, 1e-6)
+            ua = state.uavs.get(a)
+            ub = state.uavs.get(b)
+            comm_range = min(
+                ua.comm_range if ua else lk.distance,
+                ub.comm_range if ub else lk.distance,
+            )
+            predicted = predictor.predict_one(
+                distance_now=lk.distance,
+                distance_rate=rate,
+                comm_range=comm_range,
+                battery_a=ua.battery if ua else 100.0,
+                battery_b=ub.battery if ub else 100.0,
+                a_is_relay=1.0 if ua and ua.role in (Role.RELAY, Role.BACKUP_RELAY) else 0.0,
+                b_is_relay=1.0 if ub and ub.role in (Role.RELAY, Role.BACKUP_RELAY) else 0.0,
+            )
+            predictions[(a, b)] = {"predicted_pdr": predicted, "actual_pdr": lk.pdr}
+            self._prev_link_distance[(a, b)] = lk.distance
+        self.link_quality_predictions = predictions
+
     def _update_energy(self, dt: float) -> None:
         sc = self.scenario
         for u in self.state.alive_uavs():
@@ -231,6 +282,7 @@ class Simulator:
         build_links(self.state)
         compute_connectivity(self.state)
         update_network_state(self.state)
+        self._update_link_predictions(dt)
 
         self.fault_detector.detect(self.state, self.log)
         self.recovery_planner.update(self.state, dt, self.log)

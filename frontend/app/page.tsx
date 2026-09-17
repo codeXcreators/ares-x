@@ -63,6 +63,18 @@ export default function MissionCommandCenter() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col p-3 sm:p-4 gap-3 select-none font-sans">
 
+      {/* Fabricated-data disclosure banner: mode === "INTERNAL_SIM" means the
+          backend WebSocket is unreachable and every number below (positions,
+          PDR, score, events) is generated client-side, not measured autonomy
+          telemetry. This must stay impossible to miss, not a corner label -
+          the project's stated principle is no faked outcomes presented as real. */}
+      {mode === "INTERNAL_SIM" && (
+        <div className="w-full bg-amber-950/90 border border-amber-500/60 rounded-xl px-4 py-2 flex items-center gap-2 text-amber-300 font-mono text-xs font-bold uppercase tracking-wider shadow-[0_0_15px_rgba(245,158,11,0.2)]">
+          <AlertCircle size={16} className="shrink-0" />
+          Backend disconnected — showing simulated demo data, not live autonomy telemetry
+        </div>
+      )}
+
       {/* Top Mission Control Header */}
       <header className="w-full bg-slate-900/90 backdrop-blur-md rounded-xl border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xl">
         <div className="flex items-center gap-3">
@@ -111,13 +123,15 @@ export default function MissionCommandCenter() {
           <div className="text-right hidden md:block">
             <div className="text-[10px] uppercase font-mono text-slate-400">Mesh State</div>
             <div className={`text-xs font-mono font-bold px-2.5 py-0.5 rounded border ${STATE_BADGES[displayState.global_network_state]}`}>
-              {displayState.global_network_state}{replayFrame ? " · REPLAY" : ""}
+              {displayState.global_network_state}{replayFrame ? " · REPLAY" : ""}{mode === "INTERNAL_SIM" ? " · SIMULATED" : ""}
             </div>
           </div>
 
           <div className="text-right pl-3 border-l border-slate-800">
-            <div className="text-[10px] uppercase font-mono text-slate-400">Challenge Score</div>
-            <div className="text-sm font-black font-mono text-amber-400">
+            <div className="text-[10px] uppercase font-mono text-slate-400">
+              Challenge Score{mode === "INTERNAL_SIM" ? " (simulated)" : ""}
+            </div>
+            <div className={`text-sm font-black font-mono ${mode === "INTERNAL_SIM" ? "text-slate-500" : "text-amber-400"}`}>
               {displayState.metrics.overall_score.toFixed(1)} / 100
             </div>
           </div>
