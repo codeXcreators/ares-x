@@ -215,37 +215,44 @@ class Simulator:
 
     # ---- main loop ----------------------------------------------------
 
+    def step(self, dt: float | None = None) -> None:
+        sc = self.scenario
+        if dt is None:
+            dt = sc.dt_seconds
+
+        self._process_events()
+        self._expire_degraded_links()
+        self._move(dt)
+        self._update_energy(dt)
+
+        self.safety.enforce_geofence(self.state, self.log)
+        self.safety.check_separation(self.state, self.log)
+
+        build_links(self.state)
+        compute_connectivity(self.state)
+        update_network_state(self.state)
+
+        self.fault_detector.detect(self.state, self.log)
+        self.recovery_planner.update(self.state, dt, self.log)
+
+        before_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
+        self.safety.enforce_battery_reserve(self.state, sc.battery_reserve_pct, self.log)
+        after_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
+        self.battery_reserve_violations += max(0, after_rtb - before_rtb)
+
+        self.task_allocator.assign(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
+        self.relay_allocator.allocate(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
+
+        self.metrics.record_step(self.state)
+        self.state.time += dt
+
     def run(self) -> dict:
         sc = self.scenario
         dt = sc.dt_seconds
         steps = int(sc.duration_seconds / dt)
 
         for _ in range(steps):
-            self._process_events()
-            self._expire_degraded_links()
-            self._move(dt)
-            self._update_energy(dt)
-
-            self.safety.enforce_geofence(self.state, self.log)
-            self.safety.check_separation(self.state, self.log)
-
-            build_links(self.state)
-            compute_connectivity(self.state)
-            update_network_state(self.state)
-
-            self.fault_detector.detect(self.state, self.log)
-            self.recovery_planner.update(self.state, dt, self.log)
-
-            before_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
-            self.safety.enforce_battery_reserve(self.state, sc.battery_reserve_pct, self.log)
-            after_rtb = sum(1 for u in self.state.uavs.values() if u.role == Role.RETURN_TO_BASE)
-            self.battery_reserve_violations += max(0, after_rtb - before_rtb)
-
-            self.task_allocator.assign(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
-            self.relay_allocator.allocate(self.state, sc.battery_drain_rate, sc.battery_reserve_pct, self.log)
-
-            self.metrics.record_step(self.state)
-            self.state.time += dt
+            self.step(dt)
 
         return self.metrics.summarize(
             self.state,
@@ -254,3 +261,4 @@ class Simulator:
             0.0,
             self.battery_reserve_violations,
         )
+
