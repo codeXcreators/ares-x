@@ -24,7 +24,14 @@ class GreedyPriorityAllocator(TaskAllocator):
             p for p in state.pois.values() if p.status == PoIStatus.UNVISITED
         ]
         if not unvisited:
-            return
+            all_done = bool(state.pois) and all(p.status == PoIStatus.COMPLETE for p in state.pois.values())
+            if all_done:
+                for p in state.pois.values():
+                    p.status = PoIStatus.UNVISITED
+                    p.assigned_uav = None
+                unvisited = list(state.pois.values())
+            else:
+                return
         unvisited.sort(key=lambda p: -p.priority)
 
         available = [

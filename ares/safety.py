@@ -97,13 +97,20 @@ class SafetySupervisor:
         self, state: SwarmState, reserve_pct: float, log: EventLog
     ) -> None:
         for u in state.alive_uavs():
-            if u.role == Role.RETURN_TO_BASE:
+            if u.role in (Role.RETURN_TO_BASE, Role.CHARGING):
                 continue
-            if u.battery <= reserve_pct:
+            # Distance-aware dynamic RTB: guarantee enough energy to fly back to home base
+            d_home = dist(u.position, u.home_position)
+            fly_home_time = d_home / max(u.max_speed, 1.0)
+            est_drain_rate = 0.03
+            energy_to_home = fly_home_time * est_drain_rate
+            rtb_threshold = reserve_pct + energy_to_home
+
+            if u.battery <= rtb_threshold:
                 old_role = u.role
                 u.role = Role.RETURN_TO_BASE
                 u.current_task = None
-                u.target = u.home_position
+                u.target = list(u.home_position)
                 log.emit(
                     state.time,
                     "RETURN_TO_BASE",
@@ -111,5 +118,5 @@ class SafetySupervisor:
                     trigger="battery_reserve",
                     old_state=old_role.value,
                     new_state=Role.RETURN_TO_BASE.value,
-                    reason=f"battery {u.battery:.1f}% <= reserve {reserve_pct}%",
+                    reason=f"battery {u.battery:.1f}% <= dynamic RTB threshold {rtb_threshold:.1f}% (reserve {reserve_pct}% + {energy_to_home:.1f}% return cost)",
                 )

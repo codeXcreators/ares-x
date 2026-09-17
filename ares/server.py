@@ -70,6 +70,7 @@ class SimulationManager:
         self.scenario_path = path
         self.scenario = Scenario.load(path)
         self.sim = Simulator(self.scenario)
+        self.is_paused = False
         self.recorded_frames.clear()
         self.session_id = f"live_{self.scenario_name}"
         logger.info(f"Loaded scenario '{self.scenario_name}' from {path}")
@@ -79,6 +80,7 @@ class SimulationManager:
         if self.scenario_path and os.path.exists(self.scenario_path):
             self.scenario = Scenario.load(self.scenario_path)
             self.sim = Simulator(self.scenario)
+            self.is_paused = False
             self.recorded_frames.clear()
             logger.info("Simulation reset to t=0.")
 
@@ -299,6 +301,30 @@ async def select_scenario(req: ScenarioSelectRequest):
             except Exception:
                 pass
     return {"status": "ok", "scenario": sim_mgr.scenario_name}
+
+
+class PlaybackRequest(BaseModel):
+    action: str  # "PAUSE", "RESUME", "RESET"
+
+
+@app.post("/api/sim/playback")
+async def control_playback(req: PlaybackRequest):
+    act = req.action.upper()
+    if act == "PAUSE":
+        sim_mgr.is_paused = True
+    elif act == "RESUME":
+        sim_mgr.is_paused = False
+    elif act == "RESET":
+        sim_mgr.reset()
+    payload = sim_mgr.get_current_state_payload()
+    if sim_mgr.active_websockets:
+        message = json.dumps(payload)
+        for ws in list(sim_mgr.active_websockets):
+            try:
+                await ws.send_text(message)
+            except Exception:
+                pass
+    return {"status": "ok", "is_paused": sim_mgr.is_paused}
 
 
 @app.get("/api/runs")

@@ -22,30 +22,37 @@ const INITIAL_POIS: SwarmState["pois"] = {
 
 function createInitialState(): SwarmState {
   const uavs: SwarmState["uavs"] = {};
+  const poiKeys = Object.keys(INITIAL_POIS);
   for (let i = 1; i <= 10; i++) {
     const id = `uav_${i.toString().padStart(2, "0")}`;
     let role: UAVRole = "SURVEYOR";
-    let target: [number, number, number] = [200 + i * 150, 180 + i * 140, 45];
+    // Distribute UAV targets across distant sectors (600m to 2100m)
+    let target: [number, number, number] = [600 + (i % 5) * 320, 520 + Math.floor(i / 2) * 300, 45];
     if (i <= 3) {
       role = "RELAY";
-      if (i === 1) target = [350, 300, 60];
-      if (i === 2) target = [750, 650, 65];
-      if (i === 3) target = [1200, 1050, 70];
+      if (i === 1) target = [580, 520, 60];
+      if (i === 2) target = [1150, 950, 65];
+      if (i === 3) target = [1650, 1420, 70];
     } else if (i === 10) {
       role = "BACKUP_RELAY";
-      target = [600, 500, 55];
+      target = [950, 720, 55];
+    } else {
+      const assignedPoiKey = poiKeys[(i - 4) % poiKeys.length];
+      if (assignedPoiKey && INITIAL_POIS[assignedPoiKey]) {
+        target = [...INITIAL_POIS[assignedPoiKey].position];
+      }
     }
 
     uavs[id] = {
       id,
-      position: [20 + i * 5, 20 + i * 5, 45],
+      position: [40 + i * 10, 60 + i * 10, 45],
       velocity: [0, 0, 0],
       target_position: target,
       battery: 98.5,
       role,
       health: 1.0,
       risk: "LOW",
-      current_task: null,
+      current_task: i > 3 && i < 10 ? `POI_${(i - 3).toString().padStart(2, "0")}` : null,
       path_to_gcs: ["GCS_ALPHA", id],
       end_to_end_pdr: 0.96
     };
@@ -121,7 +128,7 @@ export function useSwarmWebSocket(wsUrl = "ws://localhost:8000/ws") {
           updatedUavs[target] = {
             ...updatedUavs[target],
             health: 0.0,
-            battery: 0.0,
+            battery: updatedUavs[target].battery,
             risk: "HIGH",
             role: "FAILED",
             end_to_end_pdr: 0.0,
@@ -244,13 +251,28 @@ export function useSwarmWebSocket(wsUrl = "ws://localhost:8000/ws") {
             const dy = ty - cy;
             const dz = tz - cz;
             const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist > 2) {
-              const speed = Math.min(14, dist / dt);
+            if (dist > 5) {
+              const speed = Math.min(22, dist / dt);
+              const vx = (dx / dist) * speed;
+              const vy = (dy / dist) * speed;
+              const vz = (dz / dist) * speed;
+              uav.velocity = [Number(vx.toFixed(1)), Number(vy.toFixed(1)), Number(vz.toFixed(1))];
               uav.position = [
-                Number((cx + (dx / dist) * speed * dt).toFixed(1)),
-                Number((cy + (dy / dist) * speed * dt).toFixed(1)),
-                Number((cz + (dz / dist) * speed * dt).toFixed(1))
+                Number((cx + vx * dt).toFixed(1)),
+                Number((cy + vy * dt).toFixed(1)),
+                Number((cz + vz * dt).toFixed(1))
               ];
+            } else {
+              uav.velocity = [0, 0, 0];
+              // Reached destination: cycle to another distant PoI
+              if (uav.role === "SURVEYOR") {
+                const poiList = Object.values(prev.pois);
+                const nextPoi = poiList[Math.floor(Math.random() * poiList.length)];
+                if (nextPoi) {
+                  uav.target_position = [...nextPoi.position];
+                  uav.current_task = nextPoi.id;
+                }
+              }
             }
             uav.battery = Math.max(0, Number((uav.battery - 0.015 * dt).toFixed(2)));
           });

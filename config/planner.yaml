@@ -22,9 +22,5 @@ resilience_weights:
 
 proactive_battery_margin: 2.0  # multiple of reserve_pct that triggers pre-positioning
 
-# Caps the fraction of the alive swarm that relay allocation may commit to
-# RELAY/BACKUP_RELAY duty at once. Without this, relay allocation has no
-# incentive to leave any UAV free for task allocation - see
-# docs/experiments.md's "Why mission completion is 95% instead of 100%"
-# for the failure mode this exists to bound.
+# Maximum fraction of alive UAVs that may be committed to RELAY / BACKUP_RELAY.
 max_relay_fraction: 0.6

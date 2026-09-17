@@ -4,7 +4,7 @@ import React, { useRef, useEffect, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { SwarmState, LinkMetrics } from "@/types/swarm";
-import { ZoomIn, ZoomOut, RotateCcw, Route, Radio, Orbit, Map as MapIcon, Maximize2, Minimize2 } from "lucide-react";
+import { ZoomIn, ZoomOut, RotateCcw, Route, Radio, Orbit, Map as MapIcon, Maximize2, Minimize2, Navigation } from "lucide-react";
 
 interface TacticalMapProps {
   swarmState: SwarmState;
@@ -73,12 +73,13 @@ export default function TacticalMap3D({
   const stateRef = useRef(swarmState); stateRef.current = swarmState;
   const selRef = useRef(selectedUavId); selRef.current = selectedUavId;
   const selectCb = useRef({ onSelectUav, onSelectLink }); selectCb.current = { onSelectUav, onSelectLink };
+  const [showFlightPaths, setShowFlightPaths] = useState(true);
   const [showTrails, setShowTrails] = useState(true);
   const [showLinks, setShowLinks] = useState(true);
   const [autoOrbit, setAutoOrbit] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const flagsRef = useRef({ showTrails: true, showLinks: true, autoOrbit: false });
-  flagsRef.current = { showTrails, showLinks, autoOrbit };
+  const flagsRef = useRef({ showFlightPaths: true, showTrails: true, showLinks: true, autoOrbit: false });
+  flagsRef.current = { showFlightPaths, showTrails, showLinks, autoOrbit };
   const controlsRef = useRef<OrbitControls | null>(null);
 
   useEffect(() => {
@@ -213,6 +214,8 @@ export default function TacticalMap3D({
     const labelSprites = new Map<string, THREE.Sprite>();
     const trailLines = new Map<string, THREE.Line>();
     const trailPts = new Map<string, THREE.Vector3[]>();
+    const destLines = new Map<string, THREE.Line>();
+    const waypointBeacons = new Map<string, THREE.Group>();
     const poiMeshes = new Map<string, THREE.Group>();
     const linkGroup = new THREE.Group();
     scene.add(linkGroup);
@@ -366,6 +369,83 @@ export default function TacticalMap3D({
           const line = trailLines.get(u.id);
           if (line) line.visible = false;
         }
+
+        // Destination Flight Path (waypoint route) & Destination Beacon
+        const targetPos = u.target_position || u.position;
+        const distToTarget = Math.hypot(targetPos[0] - u.position[0], targetPos[1] - u.position[1], targetPos[2] - u.position[2]);
+        const hasDistantTarget = u.role !== "FAILED" && distToTarget > 4.0;
+        const isSelected = sel === u.id;
+
+        if (flags.showFlightPaths && hasDistantTarget) {
+          const startPt = g.position.clone();
+          const endPt = new THREE.Vector3(sx(targetPos[0]), sy(targetPos[2]) + 0.6, sz(targetPos[1]));
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([startPt, endPt]);
+
+          let dLine = destLines.get(u.id);
+          if (!dLine) {
+            const lineMat = new THREE.LineDashedMaterial({
+              color: col,
+              dashSize: 1.8,
+              gapSize: 1.0,
+              transparent: true,
+              opacity: isSelected ? 0.95 : 0.65,
+              depthWrite: false
+            });
+            dLine = new THREE.Line(lineGeo, lineMat);
+            dLine.computeLineDistances();
+            destLines.set(u.id, dLine);
+            scene.add(dLine);
+          } else {
+            dLine.geometry.dispose();
+            dLine.geometry = lineGeo;
+            dLine.computeLineDistances();
+            (dLine.material as THREE.LineDashedMaterial).color.set(isSelected ? "#38bdf8" : col);
+            (dLine.material as THREE.LineDashedMaterial).opacity = isSelected ? 0.95 : 0.65;
+            dLine.visible = true;
+          }
+
+          // Target Waypoint Beacon on terrain
+          let beacon = waypointBeacons.get(u.id);
+          if (!beacon) {
+            beacon = new THREE.Group();
+            const ringGeo = new THREE.RingGeometry(1.4, 1.8, 28);
+            const ringMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.75, side: THREE.DoubleSide });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.rotation.x = -Math.PI / 2;
+            ring.name = "ring";
+            beacon.add(ring);
+
+            const diamondGeo = new THREE.OctahedronGeometry(0.7);
+            const diamondMat = new THREE.MeshBasicMaterial({ color: col, wireframe: true, transparent: true, opacity: 0.85 });
+            const diamond = new THREE.Mesh(diamondGeo, diamondMat);
+            diamond.name = "diamond";
+            beacon.add(diamond);
+
+            waypointBeacons.set(u.id, beacon);
+            scene.add(beacon);
+          }
+          beacon.position.set(sx(targetPos[0]), 0.35, sz(targetPos[1]));
+          beacon.visible = true;
+
+          const rMesh = beacon.getObjectByName("ring") as THREE.Mesh;
+          if (rMesh) {
+            const pulse = 1 + Math.sin(t * 3.5 + Number(u.id.replace(/\D/g, "") || 0)) * 0.25;
+            rMesh.scale.set(pulse, pulse, 1);
+            (rMesh.material as THREE.MeshBasicMaterial).color.set(isSelected ? "#38bdf8" : col);
+          }
+          const dMesh = beacon.getObjectByName("diamond") as THREE.Mesh;
+          if (dMesh) {
+            dMesh.rotation.y = t * 1.8;
+            dMesh.position.y = sy(targetPos[2]) + 0.6 + Math.sin(t * 2.5) * 0.2;
+            (dMesh.material as THREE.MeshBasicMaterial).color.set(isSelected ? "#38bdf8" : col);
+          }
+        } else {
+          const dLine = destLines.get(u.id);
+          if (dLine) dLine.visible = false;
+          const beacon = waypointBeacons.get(u.id);
+          if (beacon) beacon.visible = false;
+        }
+
         // labels (refresh text when role changes)
         const key = `${u.id}-${u.role}`;
         let sp = labelSprites.get(u.id);
@@ -477,6 +557,19 @@ export default function TacticalMap3D({
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      destLines.forEach(l => {
+        l.geometry?.dispose();
+        (l.material as THREE.Material)?.dispose();
+      });
+      destLines.clear();
+      waypointBeacons.forEach(b => {
+        b.traverse(c => {
+          const m = c as THREE.Mesh;
+          if (m.geometry) m.geometry.dispose();
+          if (m.material) (m.material as THREE.Material).dispose();
+        });
+      });
+      waypointBeacons.clear();
       controls.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);
@@ -507,6 +600,7 @@ export default function TacticalMap3D({
 
       <div className="absolute top-3 right-4 z-10 flex gap-1.5">
         <div className="flex bg-slate-900/85 backdrop-blur-md p-1 rounded-lg border border-slate-700/60 text-slate-300">
+          <button onClick={() => setShowFlightPaths(v => !v)} title="Toggle destination flight paths" className={`p-1.5 rounded transition ${showFlightPaths ? "text-cyan-400 bg-slate-800" : "hover:bg-slate-800"}`}><Navigation size={15} /></button>
           <button onClick={() => setShowTrails(v => !v)} title="Toggle trails" className={`p-1.5 rounded transition ${showTrails ? "text-cyan-400 bg-slate-800" : "hover:bg-slate-800"}`}><Route size={15} /></button>
           <button onClick={() => setShowLinks(v => !v)} title="Toggle links" className={`p-1.5 rounded transition ${showLinks ? "text-cyan-400 bg-slate-800" : "hover:bg-slate-800"}`}><Radio size={15} /></button>
           <button onClick={() => setAutoOrbit(v => !v)} title="Auto-orbit camera" className={`p-1.5 rounded transition ${autoOrbit ? "text-cyan-400 bg-slate-800" : "hover:bg-slate-800"}`}><Orbit size={15} /></button>
@@ -528,11 +622,18 @@ export default function TacticalMap3D({
         <span>DRAG orbit · WHEEL zoom · R-DRAG pan · CLICK UAV/link</span>
         <span className="text-slate-500">t={swarmState.timestamp.toFixed(1)}s</span>
       </div>
-      {selectedUavId && swarmState.uavs[selectedUavId] && (
-        <div className="absolute bottom-2 right-3 z-10 text-[11px] font-mono bg-slate-900/90 px-3 py-1.5 rounded-md border border-cyan-700/60 text-cyan-300 pointer-events-none">
-          {selectedUavId.toUpperCase()} · {swarmState.uavs[selectedUavId].role} · ALT {swarmState.uavs[selectedUavId].position[2].toFixed(0)}m · BAT {swarmState.uavs[selectedUavId].battery.toFixed(0)}% · PDR {(swarmState.uavs[selectedUavId].end_to_end_pdr * 100).toFixed(0)}%
-        </div>
-      )}
+      {selectedUavId && swarmState.uavs[selectedUavId] && (() => {
+        const u = swarmState.uavs[selectedUavId];
+        const tx = u.target_position?.[0] ?? u.position[0];
+        const ty = u.target_position?.[1] ?? u.position[1];
+        const tz = u.target_position?.[2] ?? u.position[2];
+        const dist = Math.hypot(tx - u.position[0], ty - u.position[1], tz - u.position[2]);
+        return (
+          <div className="absolute bottom-2 right-3 z-10 text-[11px] font-mono bg-slate-900/90 px-3 py-1.5 rounded-md border border-cyan-700/60 text-cyan-300 pointer-events-none">
+            {selectedUavId.toUpperCase()} · {u.role} · ALT {u.position[2].toFixed(0)}m · BAT {u.battery.toFixed(0)}% · PDR {(u.end_to_end_pdr * 100).toFixed(0)}%{dist > 4 ? ` · DEST: ${dist.toFixed(0)}m` : " · ON TARGET"}
+          </div>
+        );
+      })()}
     </div>
   );
 

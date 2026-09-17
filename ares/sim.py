@@ -190,13 +190,17 @@ class Simulator:
     def _move(self, dt: float) -> None:
         for u in self.state.alive_uavs():
             if not u.target:
+                u.velocity = [0.0, 0.0, 0.0]
                 continue
             d = dist(u.position, u.target)
             step = min(u.max_speed * dt, d)
             if d < 1e-6:
+                u.velocity = [0.0, 0.0, 0.0]
                 continue
             direction = [(t - p) / d for p, t in zip(u.position, u.target)]
             u.position = [p + direction[i] * step for i, p in enumerate(u.position)]
+            effective_speed = step / max(dt, 1e-5)
+            u.velocity = [direction[i] * effective_speed for i in range(3)]
 
             if dist(u.position, u.target) < POI_ARRIVAL_RADIUS_M:
                 self._on_arrival(u)
