@@ -107,6 +107,12 @@ def to_frontend_state(
             "path_to_gcs": path,
             "end_to_end_pdr": round(pdr, 3),
         }
+        # adaptive-controller latent, only present with the dynamic flight model
+        flight = getattr(sim, "flight", None)
+        if flight is not None and uid in flight.latent:
+            uavs_dict[uid]["latent_z"] = [round(x, 3) for x in flight.latent[uid]]
+        if flight is not None and uid in flight.param_estimate:
+            uavs_dict[uid]["param_estimate"] = flight.param_estimate[uid]
 
     # 3. PoIs dictionary
     pois_dict = {}

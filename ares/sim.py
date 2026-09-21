@@ -33,7 +33,11 @@ POI_ARRIVAL_RADIUS_M, CHARGE_RATE_PCT_PER_S = _load_sim_constants()
 
 class Simulator:
     def __init__(self, scenario: Scenario, task_allocator=None, relay_allocator=None,
-                 enable_link_predictor_diagnostics: bool = False):
+                 enable_link_predictor_diagnostics: bool = False,
+                 flight_model: str = "kinematic", flight_controller: str = "adaptive",
+                 flight_weights_path: str | None = None,
+                 velocity_aware_safety: bool | None = None,
+                 arrival_radius_m: float | None = None):
         """`task_allocator`/`relay_allocator` default to the proposed
         dynamic, communication-aware policies. Pass alternate
         implementations (see `ares.baselines`) to run the Baseline A/B/C
@@ -48,15 +52,40 @@ class Simulator:
         docs/link_predictor_analysis.md) and stays out of the decision path;
         this only makes it observable at runtime instead of untouched dead code."""
         self.scenario = scenario
+        # how close a UAV must get to its target to count as arrived; defaults
+        # to config/safety.yaml. Tighten it to model precision tasks
+        # (hover-and-image, landing) where tracking accuracy matters.
+        self.arrival_radius_m = POI_ARRIVAL_RADIUS_M if arrival_radius_m is None else arrival_radius_m
         self.rng = random.Random(scenario.seed)
         self.state = self._init_state()
+
+        # `flight_model="dynamic"` swaps the straight-line kinematic seek for
+        # the point-mass quadrotor + flight controller in ares/flight.py
+        # (`flight_controller`: nominal | adaptive | oracle). Off by default,
+        # so every existing result is unchanged.
+        if flight_model not in ("kinematic", "dynamic"):
+            raise ValueError(f"flight_model must be 'kinematic' or 'dynamic', got {flight_model!r}")
+        self.flight = None
+        if flight_model == "dynamic":
+            from .flight import DynamicFlightModel
+
+            self.flight = DynamicFlightModel(
+                self.state, controller=flight_controller, weights_path=flight_weights_path,
+                vehicle_defaults=scenario.dynamics, seed=scenario.seed,
+            )
         self.log = EventLog()
         self.metrics = MetricsEngine()
         self.task_allocator = task_allocator or GreedyPriorityAllocator()
         self.relay_allocator = relay_allocator or GraphRelayAllocator()
         self.fault_detector = FaultDetector()
         self.recovery_planner = RecoveryPlanner()
-        self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max)
+        # velocity-aware separation (swept + predictive) defaults to on only
+        # for the dynamic flight model, where inertia makes it matter; the
+        # kinematic simulator keeps its original 1 s end-of-tick check.
+        if velocity_aware_safety is None:
+            velocity_aware_safety = self.flight is not None
+        self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max,
+                                       velocity_aware=velocity_aware_safety)
         self._events_processed = 0
         self.battery_reserve_violations = 0
 
@@ -166,6 +195,18 @@ class Simulator:
                 reason=f"new PoI injected with priority={ev.data['priority']}",
             )
 
+        elif ev.type == "DYNAMICS_CHANGE":
+            # true-vehicle parameter shift (thrust loss, payload, drag, wind).
+            # Only meaningful with the dynamic flight model; ignored otherwise.
+            if self.flight is not None:
+                affected = self.flight.apply_change(ev.data)
+                changes = {k: ev.data[k] for k in ("alpha", "mass", "drag_coeff", "wind") if k in ev.data}
+                self.log.emit(
+                    state.time, "DYNAMICS_CHANGE", source=",".join(affected),
+                    trigger="scenario_event", old_state="nominal", new_state="perturbed",
+                    reason=str(changes),
+                )
+
         elif ev.type == "UAV_RETURN":
             uav = state.uavs.get(ev.data["uav_id"])
             if uav and uav.alive:
@@ -188,6 +229,12 @@ class Simulator:
     # ---- kinematics / energy ----------------------------------------------
 
     def _move(self, dt: float) -> None:
+        if self.flight is not None:
+            self.flight.advance(self.state, dt)
+            for u in self.state.alive_uavs():
+                if u.target and dist(u.position, u.target) < self.arrival_radius_m:
+                    self._on_arrival(u)
+            return
         for u in self.state.alive_uavs():
             if not u.target:
                 u.velocity = [0.0, 0.0, 0.0]
@@ -202,7 +249,7 @@ class Simulator:
             effective_speed = step / max(dt, 1e-5)
             u.velocity = [direction[i] * effective_speed for i in range(3)]
 
-            if dist(u.position, u.target) < POI_ARRIVAL_RADIUS_M:
+            if dist(u.position, u.target) < self.arrival_radius_m:
                 self._on_arrival(u)
 
     def _on_arrival(self, u: UAVState) -> None:
@@ -275,6 +322,7 @@ class Simulator:
         if dt is None:
             dt = sc.dt_seconds
 
+        self.safety.begin_tick(self.state)
         self._process_events()
         self._expire_degraded_links()
         self._move(dt)

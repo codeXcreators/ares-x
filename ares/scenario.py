@@ -46,6 +46,9 @@ class Scenario:
     home_position: list[float]
     pois: list[PoISpec]
     events: list[ScenarioEvent]
+    # optional true-vehicle parameters for the dynamic flight model
+    # (alpha, mass, drag_coeff, wind); ignored by the kinematic simulator
+    dynamics: dict[str, Any] | None = None
 
     @staticmethod
     def load(path: str) -> "Scenario":
@@ -99,4 +102,5 @@ class Scenario:
             home_position=swarm.get("home_position", gcs["position"]),
             pois=pois,
             events=events,
+            dynamics=raw.get("dynamics"),
         )
