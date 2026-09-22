@@ -65,6 +65,7 @@ class DynamicFlightModel:
         # readable parameter estimate per UAV (adaptive controller only):
         # {uav_id: {gain, drag, bias_x, bias_y, bias_z}}
         self.param_estimate: dict[str, dict[str, float]] = {}
+        self.command_accel: dict[str, list[float]] = {}
         if vehicle_defaults:
             self.apply_change(vehicle_defaults)
 
@@ -126,6 +127,7 @@ class DynamicFlightModel:
             u.position = self.plant.p[i].tolist()
             u.velocity = self.plant.v[i].tolist()
         if z is not None:
+            self.command_accel = {uid: [round(float(c), 3) for c in u_cmd[i]] for i, uid in enumerate(self.ids)}
             self.latent = {uid: z[i].tolist() for i, uid in enumerate(self.ids)}
             if isinstance(self.policy, AdaptivePolicy) and self.policy.hist.full:
                 est = self.policy.model.estimate_params(z)

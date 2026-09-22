@@ -69,7 +69,11 @@ def test_default_supervisor_behaviour_is_unchanged():
 
 
 def test_simulator_defaults_velocity_aware_only_for_dynamic_flight():
-    from tests.test_adaptive_control import _mini_scenario
+    try:
+        from tests.test_adaptive_control import _mini_scenario
+    except ImportError:
+        import test_adaptive_control
+        _mini_scenario = test_adaptive_control._mini_scenario
     from ares.sim import Simulator
     assert Simulator(_mini_scenario()).safety.velocity_aware is False
     assert Simulator(_mini_scenario(), flight_model="dynamic", flight_controller="nominal").safety.velocity_aware is True

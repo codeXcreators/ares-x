@@ -41,6 +41,8 @@ class SimulationManager:
         self.scenario_path = os.path.join(SCENARIOS_DIR, "baseline.yaml")
         self.scenario: Optional[Scenario] = None
         self.sim: Optional[Simulator] = None
+        self.twin_sim: Optional[Simulator] = None
+        self.flight_controller: str = os.environ.get("ARES_FLIGHT", "kinematic")
         self.is_paused: bool = False
         self.session_id: str = "live_session"
         self.active_websockets: Set[WebSocket] = set()
@@ -48,6 +50,28 @@ class SimulationManager:
         self.recorded_frames: list[dict] = []
         self.max_recorded_frames: int = 3000
         self.dt_step: float = 0.2
+
+    def _init_sims(self):
+        if not self.scenario:
+            return
+        flight_model = "dynamic" if self.flight_controller in ("nominal", "adaptive", "oracle") else "kinematic"
+        sim_kwargs = {}
+        if flight_model == "dynamic":
+            sim_kwargs["flight_model"] = "dynamic"
+            sim_kwargs["flight_controller"] = self.flight_controller
+        self.sim = Simulator(self.scenario, **sim_kwargs)
+        if flight_model == "dynamic":
+            self.twin_sim = Simulator(self.scenario, flight_model="dynamic", flight_controller="nominal")
+        else:
+            self.twin_sim = None
+
+    def set_flight_controller(self, controller: str):
+        if controller not in ("kinematic", "nominal", "adaptive", "oracle"):
+            logger.warning(f"Unknown flight controller {controller}")
+            return
+        self.flight_controller = controller
+        self.reset()
+        logger.info(f"Switched flight controller to {controller}")
 
     def load_scenario(self, scenario_name: str) -> bool:
         filename = scenario_name if scenario_name.endswith(".yaml") else f"{scenario_name}.yaml"
@@ -69,20 +93,20 @@ class SimulationManager:
         self.scenario_name = os.path.splitext(os.path.basename(path))[0]
         self.scenario_path = path
         self.scenario = Scenario.load(path)
-        self.sim = Simulator(self.scenario)
+        self._init_sims()
         self.is_paused = False
         self.recorded_frames.clear()
         self.session_id = f"live_{self.scenario_name}"
-        logger.info(f"Loaded scenario '{self.scenario_name}' from {path}")
+        logger.info(f"Loaded scenario '{self.scenario_name}' from {path} (flight={self.flight_controller})")
         return True
 
     def reset(self):
         if self.scenario_path and os.path.exists(self.scenario_path):
             self.scenario = Scenario.load(self.scenario_path)
-            self.sim = Simulator(self.scenario)
+            self._init_sims()
             self.is_paused = False
             self.recorded_frames.clear()
-            logger.info("Simulation reset to t=0.")
+            logger.info(f"Simulation reset to t=0 (controller={self.flight_controller}).")
 
     def inject_uav_failure(self, target_uav: str, reason: str = "Operator injected failure"):
         if not self.sim:
@@ -106,6 +130,53 @@ class SimulationManager:
             # Recompute connectivity & detect fault
             self.sim.fault_detector.detect(state, self.sim.log)
             logger.info(f"Injected failure on {target_uav}")
+
+        if self.twin_sim:
+            t_state = self.twin_sim.state
+            t_uav = t_state.uavs.get(target_uav)
+            if t_uav and t_uav.alive:
+                t_uav.health = Health.FAILED
+                t_uav.role = Role.FAILED
+                t_uav.current_task = None
+                t_uav.target = None
+                self.twin_sim.fault_detector.detect(t_state, self.twin_sim.log)
+
+    def inject_dynamics_change(self, target: str | None = None, params: dict | None = None):
+        if not self.sim:
+            return
+        params = params or {}
+        change = dict(params)
+        if target and target != "all":
+            change["uav_id"] = target
+        else:
+            change["uav_id"] = "all"
+
+        if self.sim.flight is not None:
+            affected = self.sim.flight.apply_change(change)
+            changes = {k: change[k] for k in ("alpha", "mass", "drag_coeff", "wind") if k in change}
+            self.sim.log.emit(
+                self.sim.state.time,
+                "DYNAMICS_CHANGE",
+                source=",".join(affected),
+                trigger="manual_operator_injection",
+                old_state="nominal",
+                new_state="perturbed",
+                reason=str(changes),
+            )
+            logger.info(f"Injected dynamics change {changes} on {affected}")
+
+        if self.twin_sim and self.twin_sim.flight is not None:
+            affected_twin = self.twin_sim.flight.apply_change(change)
+            changes = {k: change[k] for k in ("alpha", "mass", "drag_coeff", "wind") if k in change}
+            self.twin_sim.log.emit(
+                self.twin_sim.state.time,
+                "DYNAMICS_CHANGE",
+                source=",".join(affected_twin),
+                trigger="manual_operator_injection",
+                old_state="nominal",
+                new_state="perturbed",
+                reason=str(changes),
+            )
 
     def inject_packet_loss(self, center: list[float] | None = None, radius: float = 400.0, loss_rate: float = 0.65):
         if not self.sim:
@@ -175,6 +246,7 @@ class SimulationManager:
             scenario_name=self.scenario_name,
             session_id=self.session_id,
             is_paused=self.is_paused,
+            twin_sim=self.twin_sim,
         )
 
 
@@ -214,6 +286,8 @@ async def simulation_tick_loop():
 
             # Advance simulator
             sim_mgr.sim.step(dt=sim_mgr.dt_step)
+            if sim_mgr.twin_sim:
+                sim_mgr.twin_sim.step(dt=sim_mgr.dt_step)
 
             # Auto-loop or pause when duration reached
             if sim_mgr.scenario and sim_mgr.sim.state.time >= sim_mgr.scenario.duration_seconds:
@@ -427,6 +501,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     sim_mgr.is_paused = False
                 elif action == "RESET":
                     sim_mgr.reset()
+                elif action == "SET_FLIGHT":
+                    controller = msg.get("controller", "adaptive")
+                    sim_mgr.set_flight_controller(controller)
                 elif action == "SELECT_SCENARIO":
                     sc_name = msg.get("scenario")
                     if sc_name:
@@ -438,6 +515,8 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     if inject_type == "UAV_FAILURE":
                         sim_mgr.inject_uav_failure(target or "uav_03", reason=params.get("reason", "Motor failure"))
+                    elif inject_type == "DYNAMICS_CHANGE":
+                        sim_mgr.inject_dynamics_change(target=target, params=params)
                     elif inject_type == "PACKET_LOSS":
                         center = params.get("center", [1100, 900, 40])
                         radius = params.get("radius", 400.0)

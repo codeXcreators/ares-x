@@ -26,8 +26,8 @@ export default function EventAuditLog({ events }: EventAuditLogProps) {
   const reversedEvents = [...events].reverse();
 
   return (
-    <div className="w-full h-full bg-slate-950 rounded-xl border border-slate-800 p-3 flex flex-col gap-2">
-      <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+    <div className="w-full h-full bg-slate-950 rounded-xl border border-slate-800 p-4 flex flex-col gap-2.5">
+      <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
         <div className="flex items-center gap-2">
           <Terminal size={16} className="text-cyan-400" />
           <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider font-mono">
@@ -39,7 +39,7 @@ export default function EventAuditLog({ events }: EventAuditLogProps) {
         </span>
       </div>
 
-      <div className="flex-1 overflow-y-auto space-y-2 pr-1 max-h-[300px]">
+      <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[300px] max-h-[480px]">
         {reversedEvents.length === 0 ? (
           <div className="text-xs text-slate-500 font-mono text-center py-6">
             Listening for swarm state transitions...

@@ -140,6 +140,54 @@ export default function MetricsPanel({ metrics }: MetricsPanelProps) {
           </div>
         </div>
       </div>
+
+      {/* Empirical Benchmark Evidence Card (Section 4.6) */}
+      <div className="pt-2 border-t border-slate-800/80 flex flex-col gap-2 font-mono">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] text-slate-400 uppercase tracking-wider flex items-center gap-1.5 font-bold">
+            <Zap size={12} className="text-amber-400" /> Empirical Evidence (Evaluated Benchmarks)
+          </span>
+          <span className="text-[8px] text-slate-500">
+            Simulation (Point-Mass)
+          </span>
+        </div>
+
+        <div className="space-y-1.5 text-[10px]">
+          {/* Item 1: Single vehicle */}
+          <div className="bg-slate-900/60 p-2 rounded border border-slate-800 flex justify-between items-center">
+            <div>
+              <span className="text-slate-300 font-semibold block">Single Vehicle (&plusmn;15% perturbation):</span>
+              <span className="text-slate-500 text-[9px]">Station-keeping hover error</span>
+            </div>
+            <div className="text-right">
+              <span className="text-slate-400 line-through mr-1">0.18 m</span>
+              <span className="text-emerald-400 font-bold">&rarr; 0.01 m</span>
+              <span className="text-[8px] text-cyan-400 block font-normal">matches oracle bound</span>
+            </div>
+          </div>
+
+          {/* Item 2: Precision Survey */}
+          <div className="bg-slate-900/60 p-2 rounded border border-slate-800 flex justify-between items-center">
+            <div>
+              <span className="text-slate-300 font-semibold block">Swarm 100 Scenarios (0.75m radius):</span>
+              <span className="text-slate-500 text-[9px]">PoI coverage &bull; time to full</span>
+            </div>
+            <div className="text-right">
+              <span className="text-slate-400 mr-1">85% &rarr;</span>
+              <span className="text-emerald-400 font-bold">100%</span>
+              <span className="text-[8px] text-emerald-400/90 block font-normal">432s &rarr; 283s (-35%)</span>
+            </div>
+          </div>
+
+          {/* Item 3: Standard missions transparency note */}
+          <div className="p-1.5 rounded bg-slate-900/40 border border-slate-800/80 text-[9px] text-slate-400 flex items-start gap-1.5">
+            <span className="text-cyan-400 font-bold shrink-0">&bull;</span>
+            <span>
+              <strong className="text-slate-300">Standard missions (5m radius):</strong> No difference. The benefit appears when survey precision is tight; plant is point-mass simulation.
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

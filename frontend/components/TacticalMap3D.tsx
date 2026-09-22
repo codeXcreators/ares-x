@@ -30,6 +30,33 @@ const sx = (x: number) => (x - CX) * S;
 const sz = (y: number) => (y - CY) * S;
 const sy = (z: number) => z * S;
 
+// Clamps ray from start towards target to strictly remain inside visible terrain bounds
+function clampToMapBounds(
+  startX: number,
+  startY: number,
+  targetX: number,
+  targetY: number,
+  minX = -320,
+  maxX = 2520,
+  minY = -320,
+  maxY = 2520
+): [number, number] {
+  if (targetX >= minX && targetX <= maxX && targetY >= minY && targetY <= maxY) {
+    return [targetX, targetY];
+  }
+  const dx = targetX - startX;
+  const dy = targetY - startY;
+  let t = 1.0;
+
+  if (dx > 0 && startX + dx * t > maxX) t = Math.min(t, (maxX - startX) / dx);
+  if (dx < 0 && startX + dx * t < minX) t = Math.min(t, (minX - startX) / dx);
+  if (dy > 0 && startY + dy * t > maxY) t = Math.min(t, (maxY - startY) / dy);
+  if (dy < 0 && startY + dy * t < minY) t = Math.min(t, (minY - startY) / dy);
+
+  t = Math.max(0, Math.min(1.0, t));
+  return [startX + dx * t, startY + dy * t];
+}
+
 function hash2(x: number, y: number): number {
   const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
   return h - Math.floor(h);
@@ -215,6 +242,7 @@ export default function TacticalMap3D({
     const trailLines = new Map<string, THREE.Line>();
     const trailPts = new Map<string, THREE.Vector3[]>();
     const destLines = new Map<string, THREE.Line>();
+    const sagLines = new Map<string, THREE.Line>();
     const waypointBeacons = new Map<string, THREE.Group>();
     const poiMeshes = new Map<string, THREE.Group>();
     const linkGroup = new THREE.Group();
@@ -255,6 +283,15 @@ export default function TacticalMap3D({
       const ring = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.7, 32), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
       ring.rotation.x = -Math.PI / 2; ring.visible = false;
       ring.name = "selring"; g.add(ring);
+
+      // Adaptation Halo (Section 4.3): colored by gain gauge scale
+      const haloMat = new THREE.MeshBasicMaterial({ color: "#22c55e", transparent: true, opacity: 0.65, side: THREE.DoubleSide });
+      const halo = new THREE.Mesh(new THREE.RingGeometry(1.7, 2.1, 32), haloMat);
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.y = -0.55;
+      halo.name = "adaptationHalo";
+      g.add(halo);
+
       rotorRefs.set(id, rotors);
       uavGroups.set(id, g);
       scene.add(g);
@@ -325,6 +362,7 @@ export default function TacticalMap3D({
 
       // UAVs
       Object.values(st.uavs).forEach(u => {
+        const isSelected = sel === u.id;
         const g = getOrCreateUAV(u.id, u.role);
         const col = new THREE.Color(ROLE_COLORS[u.role] ?? "#94a3b8");
         g.position.set(sx(u.position[0]), sy(u.position[2]) + 0.6, sz(u.position[1]));
@@ -344,6 +382,29 @@ export default function TacticalMap3D({
           (ring.material as THREE.MeshBasicMaterial).color.set(sel === u.id ? "#38bdf8" : col);
           ring.rotation.z = t * 0.8;
         }
+
+        // Adaptation Halo (Section 4.3)
+        const halo = g.getObjectByName("adaptationHalo") as THREE.Mesh | undefined;
+        if (halo) {
+          const gain = u.param_estimate?.gain;
+          if (gain !== undefined) {
+            let haloCol = "#22c55e"; // Green: nominal 0.9 - 1.1
+            if (gain < 0.75 || gain > 1.3) haloCol = "#ef4444"; // Red: severe loss/load
+            else if (gain < 0.9 || gain > 1.1) haloCol = "#f59e0b"; // Amber: moderate perturbation
+            (halo.material as THREE.MeshBasicMaterial).color.set(haloCol);
+            (halo.material as THREE.MeshBasicMaterial).opacity = 0.8;
+            halo.visible = true;
+          } else if (u.latent_z) {
+            // Adapting (filling history buffer)
+            (halo.material as THREE.MeshBasicMaterial).color.set("#06b6d4");
+            (halo.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(t * 4) * 0.2;
+            halo.visible = true;
+          } else {
+            halo.visible = false;
+          }
+          halo.rotation.z = -t * 0.5;
+        }
+
         // crash smoke
         if (u.role === "FAILED" && Math.random() < 0.25 && smokePts.length < 120) {
           const sm = new THREE.Mesh(new THREE.SphereGeometry(0.5, 6, 6), new THREE.MeshBasicMaterial({ color: Math.random() < 0.3 ? "#f97316" : "#64748b", transparent: true, opacity: 0.7 }));
@@ -351,7 +412,7 @@ export default function TacticalMap3D({
           scene.add(sm);
           smokePts.push({ p: sm.position, v: new THREE.Vector3((Math.random() - 0.5), 1.5 + Math.random(), (Math.random() - 0.5)), life: 0, max: 2, mesh: sm });
         }
-        // trails
+        // Actual Trajectory Ribbon (Section 4.3: Orange ribbon)
         if (flags.showTrails && u.role !== "FAILED") {
           if (!trailPts.has(u.id)) trailPts.set(u.id, []);
           const arr = trailPts.get(u.id)!;
@@ -359,10 +420,11 @@ export default function TacticalMap3D({
           const cur = g.position.clone();
           if (!last || last.distanceTo(cur) > 1.2) { arr.push(cur); if (arr.length > 50) arr.shift(); }
           let line = trailLines.get(u.id);
+          const actualCol = isSelected ? "#fb923c" : "#f97316";
           if (arr.length > 1) {
             const gg = new THREE.BufferGeometry().setFromPoints(arr);
-            if (!line) { line = new THREE.Line(gg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.65 })); trailLines.set(u.id, line); scene.add(line); }
-            else { line.geometry.dispose(); line.geometry = gg; (line.material as THREE.LineBasicMaterial).color.set(col); }
+            if (!line) { line = new THREE.Line(gg, new THREE.LineBasicMaterial({ color: actualCol, transparent: true, opacity: 0.75 })); trailLines.set(u.id, line); scene.add(line); }
+            else { line.geometry.dispose(); line.geometry = gg; (line.material as THREE.LineBasicMaterial).color.set(actualCol); }
             line.visible = true;
           }
         } else {
@@ -370,25 +432,49 @@ export default function TacticalMap3D({
           if (line) line.visible = false;
         }
 
-        // Destination Flight Path (waypoint route) & Destination Beacon
+        // Planned Trajectory Ribbon (Section 4.3: Cyan ribbon)
         const targetPos = u.target_position || u.position;
-        const distToTarget = Math.hypot(targetPos[0] - u.position[0], targetPos[1] - u.position[1], targetPos[2] - u.position[2]);
-        const hasDistantTarget = u.role !== "FAILED" && distToTarget > 4.0;
-        const isSelected = sel === u.id;
+        const dx = targetPos[0] - u.position[0];
+        const dy = targetPos[1] - u.position[1];
+        const dz = targetPos[2] - u.position[2];
+        const distToTarget = Math.hypot(dx, dy, dz);
+        const hasDistantTarget = u.role !== "FAILED" && distToTarget > 2.0;
+        const plannedRibbonCol = isSelected ? "#38bdf8" : "#06b6d4";
+
+        // Extend end of path farther along flight trajectory vector ("make it bit far")
+        // strictly bounded within map bounds so endpoints never exceed terrain edge
+        const FAR_PATH_MULTIPLIER = 1.5;
+        const MIN_FAR_EXTENSION_M = 160;
+        const extendedDist = Math.max(distToTarget * FAR_PATH_MULTIPLIER, distToTarget + MIN_FAR_EXTENSION_M);
+        const dirScale = distToTarget > 0.05 ? extendedDist / distToTarget : 1;
+
+        const rawFarX = u.position[0] + dx * dirScale;
+        const rawFarY = u.position[1] + dy * dirScale;
+        const [farTargetX, farTargetY] = clampToMapBounds(
+          u.position[0],
+          u.position[1],
+          rawFarX,
+          rawFarY,
+          -320,
+          2520,
+          -320,
+          2520
+        );
+        const farTargetZ = Math.max(15, Math.min(120, targetPos[2]));
 
         if (flags.showFlightPaths && hasDistantTarget) {
           const startPt = g.position.clone();
-          const endPt = new THREE.Vector3(sx(targetPos[0]), sy(targetPos[2]) + 0.6, sz(targetPos[1]));
+          const endPt = new THREE.Vector3(sx(farTargetX), sy(farTargetZ) + 0.6, sz(farTargetY));
           const lineGeo = new THREE.BufferGeometry().setFromPoints([startPt, endPt]);
 
           let dLine = destLines.get(u.id);
           if (!dLine) {
             const lineMat = new THREE.LineDashedMaterial({
-              color: col,
+              color: plannedRibbonCol,
               dashSize: 1.8,
               gapSize: 1.0,
               transparent: true,
-              opacity: isSelected ? 0.95 : 0.65,
+              opacity: isSelected ? 0.95 : 0.70,
               depthWrite: false
             });
             dLine = new THREE.Line(lineGeo, lineMat);
@@ -399,12 +485,12 @@ export default function TacticalMap3D({
             dLine.geometry.dispose();
             dLine.geometry = lineGeo;
             dLine.computeLineDistances();
-            (dLine.material as THREE.LineDashedMaterial).color.set(isSelected ? "#38bdf8" : col);
-            (dLine.material as THREE.LineDashedMaterial).opacity = isSelected ? 0.95 : 0.65;
+            (dLine.material as THREE.LineDashedMaterial).color.set(plannedRibbonCol);
+            (dLine.material as THREE.LineDashedMaterial).opacity = isSelected ? 0.95 : 0.70;
             dLine.visible = true;
           }
 
-          // Target Waypoint Beacon on terrain
+          // Target Waypoint Beacon on terrain (at extended destination)
           let beacon = waypointBeacons.get(u.id);
           if (!beacon) {
             beacon = new THREE.Group();
@@ -424,7 +510,7 @@ export default function TacticalMap3D({
             waypointBeacons.set(u.id, beacon);
             scene.add(beacon);
           }
-          beacon.position.set(sx(targetPos[0]), 0.35, sz(targetPos[1]));
+          beacon.position.set(sx(farTargetX), 0.35, sz(farTargetY));
           beacon.visible = true;
 
           const rMesh = beacon.getObjectByName("ring") as THREE.Mesh;
@@ -436,7 +522,7 @@ export default function TacticalMap3D({
           const dMesh = beacon.getObjectByName("diamond") as THREE.Mesh;
           if (dMesh) {
             dMesh.rotation.y = t * 1.8;
-            dMesh.position.y = sy(targetPos[2]) + 0.6 + Math.sin(t * 2.5) * 0.2;
+            dMesh.position.y = sy(farTargetZ) + 0.6 + Math.sin(t * 2.5) * 0.2;
             (dMesh.material as THREE.MeshBasicMaterial).color.set(isSelected ? "#38bdf8" : col);
           }
         } else {
@@ -444,6 +530,36 @@ export default function TacticalMap3D({
           if (dLine) dLine.visible = false;
           const beacon = waypointBeacons.get(u.id);
           if (beacon) beacon.visible = false;
+        }
+
+        // Sag Marker (Section 4.3): short vertical line to target altitude
+        const targetAltY = sy(farTargetZ) + 0.6;
+        const currentAltY = g.position.y;
+        const sag = targetAltY - currentAltY;
+        const hasSag = u.role !== "FAILED" && Math.abs(sag) > 0.25;
+
+        let sLine = sagLines.get(u.id);
+        if (hasSag) {
+          const sagGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(g.position.x, currentAltY, g.position.z),
+            new THREE.Vector3(g.position.x, targetAltY, g.position.z)
+          ]);
+          const sagCol = sag > 0.8 ? "#ef4444" : "#f59e0b"; // Red if sagging > 0.8m, Amber otherwise
+          if (!sLine) {
+            sLine = new THREE.Line(
+              sagGeo,
+              new THREE.LineBasicMaterial({ color: sagCol, transparent: true, opacity: 0.9 })
+            );
+            sagLines.set(u.id, sLine);
+            scene.add(sLine);
+          } else {
+            sLine.geometry.dispose();
+            sLine.geometry = sagGeo;
+            (sLine.material as THREE.LineBasicMaterial).color.set(sagCol);
+            sLine.visible = true;
+          }
+        } else if (sLine) {
+          sLine.visible = false;
         }
 
         // labels (refresh text when role changes)
@@ -562,6 +678,11 @@ export default function TacticalMap3D({
         (l.material as THREE.Material)?.dispose();
       });
       destLines.clear();
+      sagLines.forEach(l => {
+        l.geometry?.dispose();
+        (l.material as THREE.Material)?.dispose();
+      });
+      sagLines.clear();
       waypointBeacons.forEach(b => {
         b.traverse(c => {
           const m = c as THREE.Mesh;
