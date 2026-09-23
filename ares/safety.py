@@ -20,9 +20,31 @@ MIN_SAFE_SEPARATION_M = _SAFETY_CFG["min_safe_separation_m"]
 
 
 class SafetySupervisor:
-    def __init__(self, geofence_min: list[float], geofence_max: list[float]):
+    def __init__(self, geofence_min: list[float], geofence_max: list[float],
+                 velocity_aware: bool = False, lookahead_s: float = 3.0):
+        """`velocity_aware` (off by default, so kinematic results are
+        unchanged) makes `check_separation` account for how fast UAVs move:
+
+        * swept detection - the minimum separation over the whole tick is
+          computed from each pair's start/end positions, so two UAVs that
+          pass through each other between two 1 s ticks are counted
+          instead of missed;
+        * predictive deconfliction - a closing pair whose constant-velocity
+          closest approach within `lookahead_s` would violate
+          MIN_SAFE_SEPARATION_M is pushed apart *before* it gets there.
+
+        Call `begin_tick` at the start of each simulation step."""
         self.geofence_min = geofence_min
         self.geofence_max = geofence_max
+        self.velocity_aware = velocity_aware
+        self.lookahead_s = lookahead_s
+        self._prev_positions: dict[str, list[float]] = {}
+        self.predictive_deconflictions = 0
+
+    def begin_tick(self, state: SwarmState) -> None:
+        """Record start-of-tick positions for swept separation checks."""
+        if self.velocity_aware:
+            self._prev_positions = {u.id: list(u.position) for u in state.alive_uavs()}
 
     def enforce_geofence(self, state: SwarmState, log: EventLog) -> None:
         for u in state.alive_uavs():
@@ -57,6 +79,8 @@ class SafetySupervisor:
         was never corrected and re-counted every tick for the rest of the
         run (98+ collisions in one generated-scenario run traced back to
         exactly this)."""
+        if self.velocity_aware:
+            return self._check_separation_velocity_aware(state, log)
         alive = state.alive_uavs()
         for i, a in enumerate(alive):
             for b in alive[i + 1 :]:
@@ -92,6 +116,75 @@ class SafetySupervisor:
                     b.position = [
                         bi + push * (dxi / norm) for bi, dxi in zip(b.position, dx)
                     ]
+
+    def _check_separation_velocity_aware(self, state: SwarmState, log: EventLog) -> None:
+        import numpy as np
+
+        alive = state.alive_uavs()
+        for i, a in enumerate(alive):
+            for b in alive[i + 1 :]:
+                pa, pb = np.array(a.position), np.array(b.position)
+                qa = np.array(self._prev_positions.get(a.id, a.position))
+                qb = np.array(self._prev_positions.get(b.id, b.position))
+
+                # closest approach during the tick (linear motion start -> end)
+                r0, r1 = qb - qa, pb - pa
+                dr = r1 - r0
+                denom = float(dr @ dr)
+                s_star = 0.0 if denom < 1e-12 else float(np.clip(-(r0 @ dr) / denom, 0.0, 1.0))
+                d_swept = float(np.linalg.norm(r0 + s_star * dr))
+                d_end = float(np.linalg.norm(r1))
+                state.min_separation_observed = min(state.min_separation_observed, d_swept)
+
+                if d_swept < COLLISION_DISTANCE_M:
+                    state.collisions += 1
+                    log.emit(
+                        state.time, "SAFETY_OVERRIDE", source=f"{a.id},{b.id}",
+                        trigger="min_separation", old_state="proximity_violation",
+                        new_state="collision_recorded",
+                        reason=f"swept separation {d_swept:.2f}m < {COLLISION_DISTANCE_M}m "
+                               f"(end-of-tick {d_end:.2f}m)",
+                    )
+
+                if d_end < MIN_SAFE_SEPARATION_M:
+                    self._push_apart(a, b, r1, d_end, MIN_SAFE_SEPARATION_M - d_end)
+                    continue
+
+                # predictive: constant relative velocity over the lookahead
+                v_rel = np.array(b.velocity) - np.array(a.velocity)
+                vv = float(v_rel @ v_rel)
+                if vv < 1e-9 or float(r1 @ v_rel) >= 0.0:
+                    continue  # not closing
+                t_cpa = float(np.clip(-(r1 @ v_rel) / vv, 0.0, self.lookahead_s))
+                r_pred = r1 + v_rel * t_cpa
+                d_pred = float(np.linalg.norm(r_pred))
+                if d_pred < MIN_SAFE_SEPARATION_M:
+                    if d_pred < 1e-6:
+                        # head-on: deflect sideways (perpendicular to closing direction)
+                        side = np.cross(v_rel, [0.0, 0.0, 1.0])
+                        if np.linalg.norm(side) < 1e-9:
+                            side = np.array([1.0, 0.0, 0.0])
+                        r_pred, d_pred = side, float(np.linalg.norm(side))
+                    # spread the needed correction over the time left, so it is
+                    # a nudge each tick rather than a teleport at the last moment
+                    frac = min(1.0, 1.0 / max(t_cpa, 1.0))
+                    self._push_apart(a, b, r_pred, d_pred, (MIN_SAFE_SEPARATION_M - d_pred) * frac)
+                    self.predictive_deconflictions += 1
+                    log.emit(
+                        state.time, "SAFETY_OVERRIDE", source=f"{a.id},{b.id}",
+                        trigger="predicted_conflict", old_state="closing",
+                        new_state="deflected",
+                        reason=f"predicted separation {d_pred:.1f}m in {t_cpa:.1f}s "
+                               f"< {MIN_SAFE_SEPARATION_M}m",
+                    )
+
+    @staticmethod
+    def _push_apart(a, b, direction, norm: float, amount: float) -> None:
+        """Move a and b apart by `amount` in total along `direction` (a -> b)."""
+        unit = [x / max(norm, 1e-9) for x in direction]
+        half = amount / 2.0
+        a.position = [ai - half * ui for ai, ui in zip(a.position, unit)]
+        b.position = [bi + half * ui for bi, ui in zip(b.position, unit)]
 
     def enforce_battery_reserve(
         self, state: SwarmState, reserve_pct: float, log: EventLog

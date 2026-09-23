@@ -6,18 +6,18 @@ import { SwarmState, UAVRole, LinkMetrics, EventLogEntry } from "@/types/swarm";
 const DEFAULT_GCS_POS: [number, number, number] = [0, 0, 15];
 
 const INITIAL_POIS: SwarmState["pois"] = {
-  POI_01: { id: "POI_01", name: "Hospital Helipad / Triage", position: [480, 320, 35], priority: 0.85, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
-  POI_02: { id: "POI_02", name: "Collapsed Bridge Crossing", position: [780, 560, 40], priority: 0.70, survey_duration_s: 18, status: "PENDING", assigned_uav: null },
-  POI_03: { id: "POI_03", name: "Residential Suburb Alpha", position: [1150, 420, 45], priority: 0.65, survey_duration_s: 20, status: "PENDING", assigned_uav: null },
-  POI_04: { id: "POI_04", name: "Chemical Plant Sector 4", position: [920, 980, 30], priority: 0.90, survey_duration_s: 25, status: "PENDING", assigned_uav: null },
-  POI_05: { id: "POI_05", name: "Water Treatment Basin", position: [1420, 840, 35], priority: 0.60, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
-  POI_06: { id: "POI_06", name: "Landslide Cutoff Sector", position: [1300, 1380, 55], priority: 0.80, survey_duration_s: 22, status: "PENDING", assigned_uav: null },
-  POI_07: { id: "POI_07", name: "High School Evacuation Camp", position: [1750, 1100, 40], priority: 0.95, survey_duration_s: 30, status: "PENDING", assigned_uav: null },
-  POI_08: { id: "POI_08", name: "Substation Relay North", position: [1680, 1620, 50], priority: 0.75, survey_duration_s: 18, status: "PENDING", assigned_uav: null },
-  POI_09: { id: "POI_09", name: "Remote Mountain Hamlet", position: [2100, 1450, 65], priority: 0.85, survey_duration_s: 25, status: "PENDING", assigned_uav: null },
-  POI_10: { id: "POI_10", name: "River Levee Breach Point", position: [1950, 1980, 35], priority: 0.90, survey_duration_s: 22, status: "PENDING", assigned_uav: null },
-  POI_11: { id: "POI_11", name: "Highway Overpass Debris", position: [620, 1220, 40], priority: 0.55, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
-  POI_12: { id: "POI_12", name: "Industrial Park Gate", position: [1080, 1780, 45], priority: 0.70, survey_duration_s: 20, status: "PENDING", assigned_uav: null }
+  POI_01: { id: "POI_01", name: "Hospital Helipad / Triage", position: [750, 620, 40], priority: 0.85, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
+  POI_02: { id: "POI_02", name: "Collapsed Bridge Crossing", position: [1280, 850, 45], priority: 0.70, survey_duration_s: 18, status: "PENDING", assigned_uav: null },
+  POI_03: { id: "POI_03", name: "Residential Suburb Alpha", position: [1650, 720, 50], priority: 0.65, survey_duration_s: 20, status: "PENDING", assigned_uav: null },
+  POI_04: { id: "POI_04", name: "Chemical Plant Sector 4", position: [1420, 1550, 40], priority: 0.90, survey_duration_s: 25, status: "PENDING", assigned_uav: null },
+  POI_05: { id: "POI_05", name: "Water Treatment Basin", position: [1780, 1320, 45], priority: 0.60, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
+  POI_06: { id: "POI_06", name: "Landslide Cutoff Sector", position: [1650, 1920, 60], priority: 0.80, survey_duration_s: 22, status: "PENDING", assigned_uav: null },
+  POI_07: { id: "POI_07", name: "High School Evacuation Camp", position: [1950, 1420, 45], priority: 0.95, survey_duration_s: 30, status: "PENDING", assigned_uav: null },
+  POI_08: { id: "POI_08", name: "Substation Relay North", position: [1880, 1900, 55], priority: 0.75, survey_duration_s: 18, status: "PENDING", assigned_uav: null },
+  POI_09: { id: "POI_09", name: "Remote Mountain Hamlet", position: [2050, 1680, 65], priority: 0.85, survey_duration_s: 25, status: "PENDING", assigned_uav: null },
+  POI_10: { id: "POI_10", name: "River Levee Breach Point", position: [1950, 2020, 40], priority: 0.90, survey_duration_s: 22, status: "PENDING", assigned_uav: null },
+  POI_11: { id: "POI_11", name: "Highway Overpass Debris", position: [1020, 1680, 45], priority: 0.55, survey_duration_s: 15, status: "PENDING", assigned_uav: null },
+  POI_12: { id: "POI_12", name: "Industrial Park Gate", position: [1580, 2020, 50], priority: 0.70, survey_duration_s: 20, status: "PENDING", assigned_uav: null }
 };
 
 function createInitialState(): SwarmState {
@@ -26,16 +26,16 @@ function createInitialState(): SwarmState {
   for (let i = 1; i <= 10; i++) {
     const id = `uav_${i.toString().padStart(2, "0")}`;
     let role: UAVRole = "SURVEYOR";
-    // Distribute UAV targets across distant sectors (600m to 2100m)
-    let target: [number, number, number] = [600 + (i % 5) * 320, 520 + Math.floor(i / 2) * 300, 45];
+    // Distribute UAV targets across safely bounded sectors (700m to 2050m)
+    let target: [number, number, number] = [700 + (i % 5) * 300, 650 + Math.floor(i / 2) * 280, 50];
     if (i <= 3) {
       role = "RELAY";
-      if (i === 1) target = [580, 520, 60];
-      if (i === 2) target = [1150, 950, 65];
-      if (i === 3) target = [1650, 1420, 70];
+      if (i === 1) target = [920, 800, 65];
+      if (i === 2) target = [1450, 1280, 70];
+      if (i === 3) target = [1900, 1650, 75];
     } else if (i === 10) {
       role = "BACKUP_RELAY";
-      target = [950, 720, 55];
+      target = [1280, 1020, 60];
     } else {
       const assignedPoiKey = poiKeys[(i - 4) % poiKeys.length];
       if (assignedPoiKey && INITIAL_POIS[assignedPoiKey]) {
@@ -170,6 +170,26 @@ export function useSwarmWebSocket(wsUrl = "ws://localhost:8000/ws") {
             events: newEvents
           };
         });
+      } else if (action === "INJECT" && payload?.type === "DYNAMICS_CHANGE") {
+        setSwarmState(prev => {
+          const target = (payload.target as string) || "fleet";
+          const newEvents: EventLogEntry[] = [
+            ...prev.events,
+            {
+              timestamp: prev.timestamp,
+              category: "FAULT",
+              title: `DYNAMICS_CHANGE: ${target}`,
+              description: JSON.stringify(payload.params || {}),
+              severity: "warning"
+            }
+          ];
+          return {
+            ...prev,
+            events: newEvents
+          };
+        });
+      } else if (action === "SET_FLIGHT") {
+        // Optional client fallback
       } else if (action === "PAUSE") {
         setSwarmState(prev => ({ ...prev, is_paused: true }));
       } else if (action === "RESUME") {
@@ -333,6 +353,8 @@ export function useSwarmWebSocket(wsUrl = "ws://localhost:8000/ws") {
     pause: () => sendCommand("PAUSE"),
     resume: () => sendCommand("RESUME"),
     reset: () => sendCommand("RESET"),
+    setFlight: (controller: "kinematic" | "nominal" | "adaptive" | "oracle") =>
+      sendCommand("SET_FLIGHT", { controller }),
     selectScenario: (scenario: string) => sendCommand("SELECT_SCENARIO", { scenario }),
     injectDisturbance: (type: string, target?: string, params?: Record<string, unknown>) =>
       sendCommand("INJECT", { type, target, params })

@@ -61,6 +61,7 @@ def to_frontend_state(
     scenario_name: str = "baseline",
     session_id: str = "live_session",
     is_paused: bool = False,
+    twin_sim: Simulator | None = None,
 ) -> dict:
     state = sim.state
     sc = sim.scenario
@@ -107,6 +108,14 @@ def to_frontend_state(
             "path_to_gcs": path,
             "end_to_end_pdr": round(pdr, 3),
         }
+        # adaptive-controller latent, only present with the dynamic flight model
+        flight = getattr(sim, "flight", None)
+        if flight is not None and uid in flight.latent:
+            uavs_dict[uid]["latent_z"] = [round(x, 3) for x in flight.latent[uid]]
+        if flight is not None and uid in flight.param_estimate:
+            uavs_dict[uid]["param_estimate"] = flight.param_estimate[uid]
+        if flight is not None and getattr(flight, "command_accel", None) and uid in flight.command_accel:
+            uavs_dict[uid]["command_accel"] = [round(x, 2) for x in flight.command_accel[uid]]
 
     # 3. PoIs dictionary
     pois_dict = {}
@@ -227,6 +236,7 @@ def to_frontend_state(
         "RETURN_TO_BASE": ("SAFETY", "warning"),
         "SEPARATION_VIOLATION": ("SAFETY", "danger"),
         "GEOFENCE_VIOLATION": ("SAFETY", "danger"),
+        "DYNAMICS_CHANGE": ("FAULT", "warning"),
     }
 
     for ev in sim.log.entries[-40:]:
@@ -250,7 +260,7 @@ def to_frontend_state(
             "severity": "info",
         })
 
-    return {
+    payload = {
         "timestamp": round(state.time, 1),
         "scenario": scenario_name,
         "global_network_state": map_network_state(state.global_network_state.value),
@@ -265,3 +275,18 @@ def to_frontend_state(
         "events": events_list,
         "is_paused": is_paused,
     }
+
+    if twin_sim is not None:
+        twin_uavs = {}
+        for tuid, tuav in twin_sim.state.uavs.items():
+            twin_uavs[tuid] = {
+                "id": tuid,
+                "position": [round(x, 1) for x in tuav.position],
+                "velocity": [round(x, 1) for x in tuav.velocity],
+            }
+        payload["twin"] = {
+            "controller": "nominal",
+            "uavs": twin_uavs,
+        }
+
+    return payload

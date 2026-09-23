@@ -28,7 +28,34 @@ const ROLE_COLORS: Record<string, string> = {
 const S = 0.05, CX = 1100, CY = 1100;
 const sx = (x: number) => (x - CX) * S;
 const sz = (y: number) => (y - CY) * S;
-const sy = (z: number) => z * S;
+const sy = (z: number) => Math.max(5.0, (z || 35) * S + 3.8);
+
+// Clamps ray from start towards target to strictly remain inside visible terrain bounds
+function clampToMapBounds(
+  startX: number,
+  startY: number,
+  targetX: number,
+  targetY: number,
+  minX = 120,
+  maxX = 2100,
+  minY = 120,
+  maxY = 2100
+): [number, number] {
+  if (targetX >= minX && targetX <= maxX && targetY >= minY && targetY <= maxY) {
+    return [targetX, targetY];
+  }
+  const dx = targetX - startX;
+  const dy = targetY - startY;
+  let t = 1.0;
+
+  if (dx > 0 && startX + dx * t > maxX) t = Math.min(t, (maxX - startX) / dx);
+  if (dx < 0 && startX + dx * t < minX) t = Math.min(t, (minX - startX) / dx);
+  if (dy > 0 && startY + dy * t > maxY) t = Math.min(t, (maxY - startY) / dy);
+  if (dy < 0 && startY + dy * t < minY) t = Math.min(t, (minY - startY) / dy);
+
+  t = Math.max(0, Math.min(1.0, t));
+  return [startX + dx * t, startY + dy * t];
+}
 
 function hash2(x: number, y: number): number {
   const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
@@ -166,23 +193,7 @@ export default function TacticalMap3D({
     const gfGeo = new THREE.BufferGeometry().setFromPoints(gfPts.map(([x, y]) => new THREE.Vector3(sx(x), 0.4, sz(y))).concat([new THREE.Vector3(sx(-400), 0.4, sz(-400))]));
     scene.add(new THREE.Line(gfGeo, new THREE.LineBasicMaterial({ color: "#ef4444", transparent: true, opacity: 0.7 })));
 
-    // buildings (deterministic from PoIs)
-    const bGroup = new THREE.Group();
-    const s0 = stateRef.current;
-    Object.values(s0.pois).forEach((poi, i) => {
-      const n = 2 + (i % 3);
-      for (let k = 0; k < n; k++) {
-        const ox = (hash2(i * 7 + k, 3) - 0.5) * 260, oy = (hash2(i * 7 + k, 9) - 0.5) * 260;
-        const w = 2 + hash2(i, k) * 3, d = 2 + hash2(k, i) * 3, h = 1.5 + hash2(i + k, i - k) * 5;
-        const dmg = Math.min(1, poi.priority * 0.7 + hash2(k * 3, i) * 0.5);
-        const mat = new THREE.MeshStandardMaterial({ color: dmg > 0.55 ? "#4b3d31" : "#2b3644", roughness: 0.9 });
-        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-        m.position.set(sx(poi.position[0] + ox), h / 2, sz(poi.position[1] + oy));
-        m.castShadow = m.receiveShadow = true;
-        bGroup.add(m);
-      }
-    });
-    scene.add(bGroup);
+
 
     // GCS tower
     const gcs = new THREE.Group();
@@ -215,8 +226,10 @@ export default function TacticalMap3D({
     const trailLines = new Map<string, THREE.Line>();
     const trailPts = new Map<string, THREE.Vector3[]>();
     const destLines = new Map<string, THREE.Line>();
+    const sagLines = new Map<string, THREE.Line>();
     const waypointBeacons = new Map<string, THREE.Group>();
     const poiMeshes = new Map<string, THREE.Group>();
+    const poiBuildings = new Map<string, THREE.Group>();
     const linkGroup = new THREE.Group();
     scene.add(linkGroup);
     const packetMeshes: { mesh: THREE.Mesh; a: string; b: string; off: number }[] = [];
@@ -255,6 +268,15 @@ export default function TacticalMap3D({
       const ring = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.7, 32), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
       ring.rotation.x = -Math.PI / 2; ring.visible = false;
       ring.name = "selring"; g.add(ring);
+
+      // Adaptation Halo (Section 4.3): colored by gain gauge scale
+      const haloMat = new THREE.MeshBasicMaterial({ color: "#22c55e", transparent: true, opacity: 0.65, side: THREE.DoubleSide });
+      const halo = new THREE.Mesh(new THREE.RingGeometry(1.7, 2.1, 32), haloMat);
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.y = -0.55;
+      halo.name = "adaptationHalo";
+      g.add(halo);
+
       rotorRefs.set(id, rotors);
       uavGroups.set(id, g);
       scene.add(g);
@@ -313,8 +335,26 @@ export default function TacticalMap3D({
       controls.autoRotate = flags.autoOrbit;
       controls.update();
 
+      // Dynamically detect coordinate scale of active telemetry:
+      // Backend scenarios use compact coordinates (0..550m), while the 3D terrain
+      // spans world coordinates (-400..2600m) with playable area (120..2100m).
+      // We remap compact coordinates so that GCS sits at the mission launch pad,
+      // and relays, drones, and disaster POIs spread edge-to-edge across the entire map!
+      let maxCoord = Math.max(st.gcs.position[0], st.gcs.position[1]);
+      for (const u of Object.values(st.uavs)) {
+        if (u.position[0] > maxCoord) maxCoord = u.position[0];
+        if (u.position[1] > maxCoord) maxCoord = u.position[1];
+      }
+      for (const p of Object.values(st.pois)) {
+        if (p.position[0] > maxCoord) maxCoord = p.position[0];
+        if (p.position[1] > maxCoord) maxCoord = p.position[1];
+      }
+      const isCompact = maxCoord > 0 && maxCoord <= 650;
+      const rx = (x: number) => (isCompact ? 220 + x * 3.7 : x);
+      const ry = (y: number) => (isCompact ? 180 + y * 4.2 : y);
+
       // GCS
-      gcs.position.set(sx(st.gcs.position[0]), 0, sz(st.gcs.position[1]));
+      gcs.position.set(sx(rx(st.gcs.position[0])), 0, sz(ry(st.gcs.position[1])));
       radar.rotation.y = -t * 1.6;
 
       // interference visibility (scenario t>=235)
@@ -325,9 +365,10 @@ export default function TacticalMap3D({
 
       // UAVs
       Object.values(st.uavs).forEach(u => {
+        const isSelected = sel === u.id;
         const g = getOrCreateUAV(u.id, u.role);
         const col = new THREE.Color(ROLE_COLORS[u.role] ?? "#94a3b8");
-        g.position.set(sx(u.position[0]), sy(u.position[2]) + 0.6, sz(u.position[1]));
+        g.position.set(sx(rx(u.position[0])), sy(u.position[2]), sz(ry(u.position[1])));
         if (u.role !== "FAILED" && (u.velocity[0] || u.velocity[1])) {
           g.rotation.y = Math.atan2(u.velocity[0], u.velocity[1]) + Math.PI;
         }
@@ -344,6 +385,29 @@ export default function TacticalMap3D({
           (ring.material as THREE.MeshBasicMaterial).color.set(sel === u.id ? "#38bdf8" : col);
           ring.rotation.z = t * 0.8;
         }
+
+        // Adaptation Halo (Section 4.3)
+        const halo = g.getObjectByName("adaptationHalo") as THREE.Mesh | undefined;
+        if (halo) {
+          const gain = u.param_estimate?.gain;
+          if (gain !== undefined) {
+            let haloCol = "#22c55e"; // Green: nominal 0.9 - 1.1
+            if (gain < 0.75 || gain > 1.3) haloCol = "#ef4444"; // Red: severe loss/load
+            else if (gain < 0.9 || gain > 1.1) haloCol = "#f59e0b"; // Amber: moderate perturbation
+            (halo.material as THREE.MeshBasicMaterial).color.set(haloCol);
+            (halo.material as THREE.MeshBasicMaterial).opacity = 0.8;
+            halo.visible = true;
+          } else if (u.latent_z) {
+            // Adapting (filling history buffer)
+            (halo.material as THREE.MeshBasicMaterial).color.set("#06b6d4");
+            (halo.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(t * 4) * 0.2;
+            halo.visible = true;
+          } else {
+            halo.visible = false;
+          }
+          halo.rotation.z = -t * 0.5;
+        }
+
         // crash smoke
         if (u.role === "FAILED" && Math.random() < 0.25 && smokePts.length < 120) {
           const sm = new THREE.Mesh(new THREE.SphereGeometry(0.5, 6, 6), new THREE.MeshBasicMaterial({ color: Math.random() < 0.3 ? "#f97316" : "#64748b", transparent: true, opacity: 0.7 }));
@@ -351,7 +415,7 @@ export default function TacticalMap3D({
           scene.add(sm);
           smokePts.push({ p: sm.position, v: new THREE.Vector3((Math.random() - 0.5), 1.5 + Math.random(), (Math.random() - 0.5)), life: 0, max: 2, mesh: sm });
         }
-        // trails
+        // Actual Trajectory Ribbon (Section 4.3: Orange ribbon)
         if (flags.showTrails && u.role !== "FAILED") {
           if (!trailPts.has(u.id)) trailPts.set(u.id, []);
           const arr = trailPts.get(u.id)!;
@@ -359,10 +423,11 @@ export default function TacticalMap3D({
           const cur = g.position.clone();
           if (!last || last.distanceTo(cur) > 1.2) { arr.push(cur); if (arr.length > 50) arr.shift(); }
           let line = trailLines.get(u.id);
+          const actualCol = isSelected ? "#fb923c" : "#f97316";
           if (arr.length > 1) {
             const gg = new THREE.BufferGeometry().setFromPoints(arr);
-            if (!line) { line = new THREE.Line(gg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.65 })); trailLines.set(u.id, line); scene.add(line); }
-            else { line.geometry.dispose(); line.geometry = gg; (line.material as THREE.LineBasicMaterial).color.set(col); }
+            if (!line) { line = new THREE.Line(gg, new THREE.LineBasicMaterial({ color: actualCol, transparent: true, opacity: 0.75 })); trailLines.set(u.id, line); scene.add(line); }
+            else { line.geometry.dispose(); line.geometry = gg; (line.material as THREE.LineBasicMaterial).color.set(actualCol); }
             line.visible = true;
           }
         } else {
@@ -370,25 +435,98 @@ export default function TacticalMap3D({
           if (line) line.visible = false;
         }
 
-        // Destination Flight Path (waypoint route) & Destination Beacon
-        const targetPos = u.target_position || u.position;
-        const distToTarget = Math.hypot(targetPos[0] - u.position[0], targetPos[1] - u.position[1], targetPos[2] - u.position[2]);
-        const hasDistantTarget = u.role !== "FAILED" && distToTarget > 4.0;
-        const isSelected = sel === u.id;
+        // Planned Trajectory Ribbon: Ensure ALL drones have a flight path reaching far across the map
+        const curX = rx(u.position[0]);
+        const curY = ry(u.position[1]);
+        const curZ = u.position[2] || 40;
 
-        if (flags.showFlightPaths && hasDistantTarget) {
+        const targetRaw = u.target_position || u.position;
+        let tgtX = rx(targetRaw[0]);
+        let tgtY = ry(targetRaw[1]);
+        let tgtZ = targetRaw[2] || curZ;
+
+        let dx = tgtX - curX;
+        let dy = tgtY - curY;
+        let dz = tgtZ - curZ;
+        let distToTarget = Math.hypot(dx, dy, dz);
+
+        // If target is too close to drone or near source point, project outward towards assigned POI or distant field
+        if (distToTarget < 30.0) {
+          const assignedPoi = u.current_task && st.pois[u.current_task] ? st.pois[u.current_task] : null;
+          if (assignedPoi) {
+            tgtX = rx(assignedPoi.position[0]);
+            tgtY = ry(assignedPoi.position[1]);
+            tgtZ = assignedPoi.position[2] || curZ;
+            dx = tgtX - curX;
+            dy = tgtY - curY;
+            dz = tgtZ - curZ;
+            distToTarget = Math.hypot(dx, dy, dz);
+          }
+        }
+
+        // If still hovering or at source point (e.g. Relays, Standby or GCS perimeter),
+        // fan out forward across the disaster surveillance sectors (far from GCS source point)
+        if (distToTarget < 30.0) {
+          const uavNum = parseInt(u.id.replace(/\D/g, ""), 10) || 0;
+          const poiList = Object.values(st.pois);
+          if (poiList.length > 0) {
+            const targetPoi = poiList[uavNum % poiList.length];
+            tgtX = rx(targetPoi.position[0]);
+            tgtY = ry(targetPoi.position[1]);
+            tgtZ = targetPoi.position[2] || curZ;
+            dx = tgtX - curX;
+            dy = tgtY - curY;
+            dz = tgtZ - curZ;
+            distToTarget = Math.hypot(dx, dy, dz);
+          }
+          if (distToTarget < 30.0) {
+            const angle = 0.25 + (uavNum * 0.22);
+            tgtX = curX + Math.cos(angle) * 1600;
+            tgtY = curY + Math.sin(angle) * 1600;
+            dx = tgtX - curX;
+            dy = tgtY - curY;
+            distToTarget = Math.hypot(dx, dy);
+          }
+        }
+
+        const isAlive = u.role !== "FAILED";
+        const plannedRibbonCol = isSelected ? "#38bdf8" : (ROLE_COLORS[u.role] ?? "#06b6d4");
+
+        // Make ALL drone paths extend FAR away from the source point across the field
+        let farX = tgtX;
+        let farY = tgtY;
+        if (distToTarget < 400) {
+          const extDist = Math.max(900, distToTarget * 2.5);
+          const dirScale = distToTarget > 0.05 ? extDist / distToTarget : 1;
+          farX = curX + dx * dirScale;
+          farY = curY + dy * dirScale;
+        }
+
+        const [farTargetX, farTargetY] = clampToMapBounds(
+          curX,
+          curY,
+          farX,
+          farY,
+          120,
+          2100,
+          120,
+          2100
+        );
+        const farTargetZ = Math.max(30, Math.min(110, tgtZ));
+
+        if (flags.showFlightPaths && isAlive) {
           const startPt = g.position.clone();
-          const endPt = new THREE.Vector3(sx(targetPos[0]), sy(targetPos[2]) + 0.6, sz(targetPos[1]));
+          const endPt = new THREE.Vector3(sx(farTargetX), sy(farTargetZ) + 0.6, sz(farTargetY));
           const lineGeo = new THREE.BufferGeometry().setFromPoints([startPt, endPt]);
 
           let dLine = destLines.get(u.id);
           if (!dLine) {
             const lineMat = new THREE.LineDashedMaterial({
-              color: col,
+              color: plannedRibbonCol,
               dashSize: 1.8,
               gapSize: 1.0,
               transparent: true,
-              opacity: isSelected ? 0.95 : 0.65,
+              opacity: isSelected ? 0.95 : 0.70,
               depthWrite: false
             });
             dLine = new THREE.Line(lineGeo, lineMat);
@@ -399,12 +537,12 @@ export default function TacticalMap3D({
             dLine.geometry.dispose();
             dLine.geometry = lineGeo;
             dLine.computeLineDistances();
-            (dLine.material as THREE.LineDashedMaterial).color.set(isSelected ? "#38bdf8" : col);
-            (dLine.material as THREE.LineDashedMaterial).opacity = isSelected ? 0.95 : 0.65;
+            (dLine.material as THREE.LineDashedMaterial).color.set(plannedRibbonCol);
+            (dLine.material as THREE.LineDashedMaterial).opacity = isSelected ? 0.95 : 0.70;
             dLine.visible = true;
           }
 
-          // Target Waypoint Beacon on terrain
+          // Target Waypoint Beacon on terrain (at far extended destination)
           let beacon = waypointBeacons.get(u.id);
           if (!beacon) {
             beacon = new THREE.Group();
@@ -424,7 +562,7 @@ export default function TacticalMap3D({
             waypointBeacons.set(u.id, beacon);
             scene.add(beacon);
           }
-          beacon.position.set(sx(targetPos[0]), 0.35, sz(targetPos[1]));
+          beacon.position.set(sx(farTargetX), 0.35, sz(farTargetY));
           beacon.visible = true;
 
           const rMesh = beacon.getObjectByName("ring") as THREE.Mesh;
@@ -436,7 +574,7 @@ export default function TacticalMap3D({
           const dMesh = beacon.getObjectByName("diamond") as THREE.Mesh;
           if (dMesh) {
             dMesh.rotation.y = t * 1.8;
-            dMesh.position.y = sy(targetPos[2]) + 0.6 + Math.sin(t * 2.5) * 0.2;
+            dMesh.position.y = sy(farTargetZ) + 0.6 + Math.sin(t * 2.5) * 0.2;
             (dMesh.material as THREE.MeshBasicMaterial).color.set(isSelected ? "#38bdf8" : col);
           }
         } else {
@@ -444,6 +582,36 @@ export default function TacticalMap3D({
           if (dLine) dLine.visible = false;
           const beacon = waypointBeacons.get(u.id);
           if (beacon) beacon.visible = false;
+        }
+
+        // Sag Marker (Section 4.3): short vertical line to target altitude
+        const targetAltY = sy(farTargetZ) + 0.6;
+        const currentAltY = g.position.y;
+        const sag = targetAltY - currentAltY;
+        const hasSag = u.role !== "FAILED" && Math.abs(sag) > 0.25;
+
+        let sLine = sagLines.get(u.id);
+        if (hasSag) {
+          const sagGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(g.position.x, currentAltY, g.position.z),
+            new THREE.Vector3(g.position.x, targetAltY, g.position.z)
+          ]);
+          const sagCol = sag > 0.8 ? "#ef4444" : "#f59e0b"; // Red if sagging > 0.8m, Amber otherwise
+          if (!sLine) {
+            sLine = new THREE.Line(
+              sagGeo,
+              new THREE.LineBasicMaterial({ color: sagCol, transparent: true, opacity: 0.9 })
+            );
+            sagLines.set(u.id, sLine);
+            scene.add(sLine);
+          } else {
+            sLine.geometry.dispose();
+            sLine.geometry = sagGeo;
+            (sLine.material as THREE.LineBasicMaterial).color.set(sagCol);
+            sLine.visible = true;
+          }
+        } else if (sLine) {
+          sLine.visible = false;
         }
 
         // labels (refresh text when role changes)
@@ -459,8 +627,8 @@ export default function TacticalMap3D({
         sp.position.copy(g.position).add(new THREE.Vector3(0, 3.4, 0));
       });
 
-      // PoIs
-      Object.values(st.pois).forEach(p => {
+      // PoIs and disaster building ruins
+      Object.values(st.pois).forEach((p, idx) => {
         let grp = poiMeshes.get(p.id);
         if (!grp) {
           grp = new THREE.Group();
@@ -471,8 +639,27 @@ export default function TacticalMap3D({
           grp.add(new THREE.Line(beamGeo, new THREE.LineBasicMaterial({ color: "#64748b", transparent: true, opacity: 0.5 })));
           poiMeshes.set(p.id, grp);
           scene.add(grp);
+
+          // Damaged building cluster at this POI disaster location
+          const bg = new THREE.Group();
+          const n = 3 + (idx % 3);
+          for (let k = 0; k < n; k++) {
+            const ox = (hash2(idx * 7 + k, 3) - 0.5) * 8, oz = (hash2(idx * 7 + k, 9) - 0.5) * 8;
+            const w = 2.2 + hash2(idx, k) * 3, d = 2.2 + hash2(k, idx) * 3, h = 1.8 + hash2(idx + k, idx - k) * 4.5;
+            const dmg = Math.min(1, p.priority * 0.7 + hash2(k * 3, idx) * 0.5);
+            const mat = new THREE.MeshStandardMaterial({ color: dmg > 0.55 ? "#4b3d31" : "#2b3644", roughness: 0.9 });
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            m.position.set(ox, h / 2, oz);
+            m.castShadow = m.receiveShadow = true;
+            bg.add(m);
+          }
+          poiBuildings.set(p.id, bg);
+          scene.add(bg);
         }
-        grp.position.set(sx(p.position[0]), sy(p.position[2]) + 1, sz(p.position[1]));
+        grp.position.set(sx(rx(p.position[0])), sy(p.position[2]) + 1, sz(ry(p.position[1])));
+        const b = poiBuildings.get(p.id);
+        if (b) b.position.set(sx(rx(p.position[0])), 0, sz(ry(p.position[1])));
+
         const oct = grp.children[0] as THREE.Mesh;
         (oct.material as THREE.MeshStandardMaterial).copy(poiMat(p.status, p.priority));
         oct.rotation.y = t * (p.status === "COMPLETED" ? 0.4 : 1.4);
@@ -484,7 +671,7 @@ export default function TacticalMap3D({
       // links rebuild (cheap: ~50 lines, rebuild each ~300ms)
       (animate as unknown as { _acc?: number })._acc = (((animate as unknown as { _acc?: number })._acc ?? 0) + dt);
       if ((animate as unknown as { _acc: number })._acc > 0.3) {
-        (animate as unknown as { _acc: number })._acc = 0;
+        (animate as unknown as { _acc?: number })._acc = 0;
         while (linkGroup.children.length) {
           const c = linkGroup.children.pop()!;
           (c as THREE.Line).geometry?.dispose();
@@ -494,9 +681,9 @@ export default function TacticalMap3D({
         packetMeshes.length = 0;
         if (flags.showLinks) {
           const posOf = (id: string): THREE.Vector3 | null => {
-            if (id === st.gcs.id) return new THREE.Vector3(sx(st.gcs.position[0]), sy(st.gcs.position[2]), sz(st.gcs.position[1]));
+            if (id === st.gcs.id) return new THREE.Vector3(sx(rx(st.gcs.position[0])), sy(st.gcs.position[2]), sz(ry(st.gcs.position[1])));
             const u = st.uavs[id];
-            return u ? new THREE.Vector3(sx(u.position[0]), sy(u.position[2]) + 0.6, sz(u.position[1])) : null;
+            return u ? new THREE.Vector3(sx(rx(u.position[0])), sy(u.position[2]), sz(ry(u.position[1]))) : null;
           };
           st.links.filter(l => l.active).forEach((l, i) => {
             const A = posOf(l.uav_a), B = posOf(l.uav_b);
@@ -517,9 +704,9 @@ export default function TacticalMap3D({
       }
       // packets travel
       const posOf2 = (id: string): THREE.Vector3 | null => {
-        if (id === st.gcs.id) return new THREE.Vector3(sx(st.gcs.position[0]), sy(st.gcs.position[2]), sz(st.gcs.position[1]));
+        if (id === st.gcs.id) return new THREE.Vector3(sx(rx(st.gcs.position[0])), sy(st.gcs.position[2]), sz(ry(st.gcs.position[1])));
         const u = st.uavs[id];
-        return u ? new THREE.Vector3(sx(u.position[0]), sy(u.position[2]) + 0.6, sz(u.position[1])) : null;
+        return u ? new THREE.Vector3(sx(rx(u.position[0])), sy(u.position[2]), sz(ry(u.position[1]))) : null;
       };
       packetMeshes.forEach(p => {
         const A = posOf2(p.a), B = posOf2(p.b);
@@ -562,6 +749,11 @@ export default function TacticalMap3D({
         (l.material as THREE.Material)?.dispose();
       });
       destLines.clear();
+      sagLines.forEach(l => {
+        l.geometry?.dispose();
+        (l.material as THREE.Material)?.dispose();
+      });
+      sagLines.clear();
       waypointBeacons.forEach(b => {
         b.traverse(c => {
           const m = c as THREE.Mesh;
@@ -570,6 +762,14 @@ export default function TacticalMap3D({
         });
       });
       waypointBeacons.clear();
+      poiBuildings.forEach(b => {
+        b.traverse(c => {
+          const m = c as THREE.Mesh;
+          if (m.geometry) m.geometry.dispose();
+          if (m.material) (m.material as THREE.Material).dispose();
+        });
+      });
+      poiBuildings.clear();
       controls.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);

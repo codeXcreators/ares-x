@@ -10,8 +10,10 @@ import EventAuditLog from "@/components/EventAuditLog";
 import ScenarioControlPanel from "@/components/ScenarioControlPanel";
 import ReplayScrubber from "@/components/ReplayScrubber";
 import LinkDetailModal from "@/components/LinkDetailModal";
+import TelemetryScope from "@/components/TelemetryScope";
+import ComparisonView from "@/components/ComparisonView";
 import { LinkMetrics, SwarmState } from "@/types/swarm";
-import { Shield, Radio, Map, Network, Cpu, AlertCircle, Wifi, Activity } from "lucide-react";
+import { Shield, Radio, Map, Network, Cpu, AlertCircle, Wifi, Activity, GitCompare } from "lucide-react";
 
 export default function MissionCommandCenter() {
   const [mounted, setMounted] = useState(false);
@@ -26,15 +28,22 @@ export default function MissionCommandCenter() {
     pause,
     resume,
     reset,
+    setFlight,
     selectScenario,
     injectDisturbance
   } = useSwarmWebSocket();
 
-  const [activeTab, setActiveTab] = useState<"MAP_3D" | "NETWORK_GRAPH">("MAP_3D");
+  const [activeTab, setActiveTab] = useState<"MAP_3D" | "NETWORK_GRAPH" | "OSCILLOSCOPE" | "COMPARISON">("MAP_3D");
+  const [flightController, setFlightController] = useState<"kinematic" | "nominal" | "adaptive" | "oracle">("adaptive");
   const [selectedUavId, setSelectedUavId] = useState<string | null>(null);
   const [inspectedLink, setInspectedLink] = useState<LinkMetrics | null>(null);
   const [replayFrame, setReplayFrame] = useState<SwarmState | null>(null);
   const displayState = replayFrame ?? swarmState;
+
+  const handleSetFlight = (mode: "kinematic" | "nominal" | "adaptive" | "oracle") => {
+    setFlightController(mode);
+    setFlight(mode);
+  };
 
   // Network state pill style
   const STATE_BADGES = {
@@ -96,11 +105,11 @@ export default function MissionCommandCenter() {
           </div>
         </div>
 
-        {/* Center: Dual Mode View Selector Tabs */}
-        <div className="flex items-center bg-slate-950 p-1 rounded-lg border border-slate-800">
+        {/* Center: Multi Mode View Selector Tabs */}
+        <div className="flex items-center bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1 overflow-x-auto">
           <button
             onClick={() => setActiveTab("MAP_3D")}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition ${activeTab === "MAP_3D"
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap ${activeTab === "MAP_3D"
                 ? "bg-cyan-600 text-white shadow-[0_0_10px_rgba(6,182,212,0.4)]"
                 : "text-slate-400 hover:text-slate-200"
               }`}
@@ -109,12 +118,30 @@ export default function MissionCommandCenter() {
           </button>
           <button
             onClick={() => setActiveTab("NETWORK_GRAPH")}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition ${activeTab === "NETWORK_GRAPH"
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap ${activeTab === "NETWORK_GRAPH"
                 ? "bg-cyan-600 text-white shadow-[0_0_10px_rgba(6,182,212,0.4)]"
                 : "text-slate-400 hover:text-slate-200"
               }`}
           >
-            <Network size={14} /> Mesh Topology Graph
+            <Network size={14} /> Mesh Topology
+          </button>
+          <button
+            onClick={() => setActiveTab("OSCILLOSCOPE")}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap ${activeTab === "OSCILLOSCOPE"
+                ? "bg-cyan-600 text-white shadow-[0_0_10px_rgba(6,182,212,0.4)]"
+                : "text-slate-400 hover:text-slate-200"
+              }`}
+          >
+            <Activity size={14} /> Oscilloscope
+          </button>
+          <button
+            onClick={() => setActiveTab("COMPARISON")}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap ${activeTab === "COMPARISON"
+                ? "bg-cyan-600 text-white shadow-[0_0_10px_rgba(6,182,212,0.4)]"
+                : "text-slate-400 hover:text-slate-200"
+              }`}
+          >
+            <GitCompare size={14} /> Comparison View
           </button>
         </div>
 
@@ -151,7 +178,7 @@ export default function MissionCommandCenter() {
                 onSelectLink={setInspectedLink}
                 className="w-full h-full min-h-[560px] lg:min-h-[660px]"
               />
-            ) : (
+            ) : activeTab === "NETWORK_GRAPH" ? (
               <NetworkGraphView
                 swarmState={displayState}
                 selectedUavId={selectedUavId}
@@ -159,33 +186,49 @@ export default function MissionCommandCenter() {
                 onSelectLink={setInspectedLink}
                 className="w-full h-full min-h-[560px] lg:min-h-[660px]"
               />
+            ) : activeTab === "OSCILLOSCOPE" ? (
+              <TelemetryScope
+                selectedUavId={selectedUavId}
+                uavs={displayState.uavs}
+                events={displayState.events}
+                onSelectUav={setSelectedUavId}
+                className="w-full h-full min-h-[560px] lg:min-h-[660px]"
+              />
+            ) : (
+              <ComparisonView
+                swarmState={displayState}
+                selectedUavId={selectedUavId}
+                onSelectUav={setSelectedUavId}
+                className="w-full h-full min-h-[560px] lg:min-h-[660px]"
+              />
             )}
           </div>
         </main>
 
 
-        {/* Sidebar Controls & Metrics Column */}
+        {/* Sidebar Controls Column */}
         <aside className="lg:col-span-4 flex flex-col gap-3">
           <ScenarioControlPanel
             isPaused={swarmState.is_paused}
             isConnected={isConnected}
             mode={mode}
             currentScenario={swarmState.scenario}
+            flightController={flightController}
             onPause={pause}
             onResume={resume}
             onReset={reset}
             onSelectScenario={selectScenario}
+            onSetFlight={handleSetFlight}
             onInject={injectDisturbance}
           />
-
-          <MetricsPanel metrics={displayState.metrics} />
-
-          <div className="flex-1 min-h-[220px]">
-            <EventAuditLog events={displayState.events} />
-          </div>
         </aside>
       </div>
 
+      {/* Row Below Map: Competition Score HUD & Autonomous Event Audit Logs */}
+      <section className="w-full grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch">
+        <MetricsPanel metrics={displayState.metrics} />
+        <EventAuditLog events={displayState.events} />
+      </section>
 
       {/* Bottom Swarm Digital Twin HUD */}
       <section className="w-full">

@@ -16,6 +16,7 @@ outcomes.
 | Layer | What it is | Status |
 |---|---|---|
 | `ares/` | Pure-Python offline simulator: kinematics + comm graph + allocator/relay/recovery/safety | **Working** — this is the source of truth, fully tested |
+| `ares/control/`, `ares/dynamics.py`, `ares/flight.py` | Adaptive sim-to-real flight controller (online system identification) + point-mass plant + velocity-aware separation checking, opt-in via `Simulator(flight_model="dynamic")` | **Working, sim-only** — near-oracle single-vehicle tracking; no swarm-level difference on standard missions, large benefit (coverage 0.85 → 1.00 over 100 seeds) when survey precision matters. See `docs/adaptive_control.md` |
 | `ros2_ws/` | The same autonomy code (`ares/`) wrapped in real ROS 2 nodes (`ares_msgs`, `ares_swarm_manager`, `ares_uav_agent`) talking over real topics | **Working** — builds clean from a fresh `rm -rf build install log`, all nodes launch, topic graph verified via a repeatable check (`scripts/ros2_smoke_test.sh`), not just a one-off manual session |
 | `px4_workspace/` | PX4 SITL + Gazebo for physics-grounded telemetry | **Working end-to-end for one vehicle** — `ares_swarm_manager`'s real task allocator flew a real PX4 vehicle to a real PoI through Gazebo physics and correctly detected arrival, not just a manual test command. 3-vehicle Gazebo spawn + telemetry also proven; the ROS2 *control* path for vehicles beyond the first hit one specific, unresolved DDS bug (see `docs/simulation.md`) |
 

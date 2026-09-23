@@ -9,6 +9,14 @@ export type UAVRole =
 
 export type NetworkState = "HEALTHY" | "DEGRADED" | "CRITICAL" | "RECOVERING";
 
+export interface ParamEstimate {
+  gain: number;    // thrust / mass, 1.0 = nominal, < 1 = thrust loss or extra payload
+  drag: number;
+  bias_x: number;  // wind + hover mismatch, m/s^2
+  bias_y: number;
+  bias_z: number;  // mainly the hover-thrust mismatch (k - 1) * g
+}
+
 export interface UAVState {
   id: string;
   position: [number, number, number];
@@ -21,6 +29,9 @@ export interface UAVState {
   current_task: string | null;
   path_to_gcs: string[];
   end_to_end_pdr: number;
+  latent_z?: number[];            // length 8, each in [-1, 1]; internal, not physical units
+  param_estimate?: ParamEstimate; // adaptive controller only, after 0.5 s
+  command_accel?: [number, number, number]; // commanded acceleration
 }
 
 export interface LinkMetrics {
@@ -91,4 +102,8 @@ export interface SwarmState {
   metrics: ChallengeMetrics;
   events: EventLogEntry[];
   is_paused: boolean;
+  twin?: {
+    controller: "nominal";
+    uavs: Record<string, Pick<UAVState, "id" | "position" | "velocity">>;
+  };
 }
