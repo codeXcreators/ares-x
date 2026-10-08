@@ -1,0 +1,48 @@
+{
+  "history": [
+    {
+      "round": 0,
+      "policy_prob": 0.0,
+      "n_aggregated_rollouts": 14,
+      "uav_val_acc": 0.9751359751359752,
+      "snake_val_acc": 0.9906759906759907,
+      "action_agreement_rate": 0.8644444444444445,
+      "safety_intervention_rate": 0.0016666666666666668,
+      "targets_resolved_frac": 1.0,
+      "n_decisions": 1800
+    },
+    {
+      "round": 1,
+      "policy_prob": 0.3,
+      "n_aggregated_rollouts": 28,
+      "uav_val_acc": 0.749028749028749,
+      "snake_val_acc": 0.9906759906759907,
+      "action_agreement_rate": 0.7805555555555556,
+      "safety_intervention_rate": 0.01611111111111111,
+      "targets_resolved_frac": 1.0,
+      "n_decisions": 1800
+    },
+    {
+      "round": 2,
+      "policy_prob": 0.6,
+      "n_aggregated_rollouts": 42,
+      "uav_val_acc": 0.9285159285159286,
+      "snake_val_acc": 0.9813519813519813,
+      "action_agreement_rate": 0.735,
+      "safety_intervention_rate": 0.01611111111111111,
+      "targets_resolved_frac": 1.0,
+      "n_decisions": 1800
+    },
+    {
+      "round": 3,
+      "policy_prob": 1.0,
+      "n_aggregated_rollouts": 56,
+      "uav_val_acc": 0.9619269619269619,
+      "snake_val_acc": 0.9906759906759907,
+      "action_agreement_rate": 0.8611111111111112,
+      "safety_intervention_rate": 0.0005555555555555556,
+      "targets_resolved_frac": 1.0,
+      "n_decisions": 1800
+    }
+  ]
+}

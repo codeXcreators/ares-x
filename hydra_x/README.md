@@ -115,6 +115,14 @@ python -m hydra_x.perception.train --epochs 60
 # own simulated expert data, no external dataset needed
 python -m hydra_x.training.train --scenarios 20 --ticks 150 --epochs 8
 
+# Stage B (DAgger-style) refinement on top of Stage A -- see
+# docs/dagger_results.json / README's "Stage B (DAgger) results" for why
+# this exists and how far it actually got
+python -m hydra_x.training.dagger --scenarios 20 --ticks 150 --epochs-per-round 4
+
+# run the 6-way ablation study (spec section 59)
+python -m hydra_x.evaluation.ablation --scenarios 20 --ticks 150 --epochs 8
+
 # reload a previously trained pipeline's weights for inference/evaluation
 python -c "
 from hydra_x.hsn.pipeline import HSNPipeline
@@ -137,55 +145,87 @@ Two actual runs, same architecture, different scenario-split sizes:
 | 20 (14/3/3 split) | 0.970 | 0.995 | 0.737 | 0.016 | 1.00 |
 | 30 (21/4/5 split) | 0.848 | 0.997 | 0.551 | 0.009 | 1.00 |
 
-Thermal classifier (perception/, trained on **real thermal imagery + synthetic hot_object**, 60 epochs):
-test accuracy **94.6%** on a held-out split of real thermal photos (not
-synthetic — see below). Confusion matrix on that real test set: human
-recall 79.2% (19/24), only 1/24 real humans misclassified as animal, 1/24
-as hot_object; animal recall 91.2% (31/34); hot_object (synthetic-only,
-since no real false-positive-source dataset exists) recall 100% (50/50).
-An earlier version of this crop pipeline had a real methodology bug — fixed
-cropping to a window centered on the bbox instead of resizing the full bbox
-region — that alone took human recall from 25% to 79%; see "Bugs found and
-fixed" below.
+Thermal classifier (perception/, trained on **real thermal imagery for all
+four classes**, 60 epochs, 15,171 real labeled patches total):
+test accuracy **82.3%** on a held-out split of 5,389 real thermal photos (not
+synthetic — see below). This is lower than an earlier, smaller-scale number
+(94.6%) reported before `hot_object` had any real data — expected and
+honest: the test set is now much bigger, much more realistic (real-world
+clutter from the FLIR ADAS dataset), and the task is genuinely harder, not
+regressed. Confusion matrix on the real test set: human recall 83.1%
+(814/980), animal recall 63.8% (30/47, hurt by the animal class staying tiny
+relative to the now much larger dataset), hot_object recall 77.1%
+(1294/1678). Human→animal confusion stayed low (10/980, ~1%) — the critical
+safety property. The one real, now-measured weakness worth sitting with:
+**hot_object → human confusion is 15.2% (255/1678)** — real vehicles
+(engine heat) getting misread as a person 15% of the time, which is exactly
+the real-world false-positive risk this class exists to catch, now
+quantified instead of assumed solved. An earlier version of the crop
+pipeline had a real methodology bug — fixed cropping to a window centered on
+the bbox instead of resizing the full bbox region — that alone took human
+recall from 25% to 79% before any real `hot_object` data existed; see "Bugs
+found and fixed" below.
+
+**Stage B (DAgger) results** (`training/dagger.py`, `docs/dagger_results.json`):
+4 rounds, mixing the live policy into training rollouts with increasing
+probability (0%, 30%, 60%, 100%) while always labeling with the oracle. This
+was built specifically to fix the ablation study's finding that live-mission
+action agreement was worse than windowed imitation accuracy. **Honest
+result: it's a wash at this round/epoch budget, not a clean fix.** Round 0
+(pure Stage A at 4 epochs/round instead of 8) started at 0.864 action
+agreement; round 3 (full DAgger mixing) ended at 0.861 — statistically
+indistinguishable, with a noisy dip to 0.735-0.780 in the middle rounds.
+Mission completion stayed at 1.00 throughout. Two things worth separating:
+(1) round 0's 0.864 by itself, at only 4 training epochs vs. the ablation
+study's 8, is further evidence for that study's compounding-distribution
+-shift explanation (less fitting to the Stage-A trajectory correlated with
+better live-rollout agreement there too); (2) DAgger itself, across 4
+rounds, didn't yet show the monotonic improvement the technique is supposed
+to produce — more rounds, more epochs per round, or a slower/different
+mixing schedule are the obvious next things to try before concluding DAgger
+doesn't help here.
 
 ## Perception: real scope (read this before trusting any detection number)
 
-**This is no longer purely synthetic.** The human/animal/background classes
-are trained on real thermal camera photographs: two public, CC-licensed
-Hugging Face datasets, `Francesco/thermal-dogs-and-people-x6ejw` (real
-thermal photos, person + dog) and `Francesco/thermal-cheetah-my4dp` (real
-thermal photos, human + cheetah), downloaded, extracted, and turned into
-677 train / 198 val / 116 test labeled patches by
-`perception/build_real_dataset.py` (crops the full annotated bounding box
-with 15% context margin, resizes to 16x16 — see `perception/real_data.py`
-for exact provenance and every caveat below). `hot_object` (fires, engines,
-sun-heated debris) remains entirely synthetic because no real dataset for
-that class was found.
+**All four classes now have real thermal-photo data**, including
+`hot_object` — the gap flagged in an earlier version of this README. Three
+public, CC-licensed Hugging Face datasets: `Francesco/thermal-dogs-and-people-x6ejw`
+(person + dog), `Francesco/thermal-cheetah-my4dp` (human + cheetah), and
+`Francesco/flir-camera-objects` (the real FLIR ADAS thermal dataset — its
+`car` class is the real `hot_object` source: a real localized non-biological
+heat source in a real thermal image, i.e. the actual real-world
+false-positive pattern, not a synthetic stand-in). Turned into 4,420 train /
+5,362 val / 5,389 test labeled patches by `perception/build_real_dataset.py`
+(crops the full annotated bounding box with 15% context margin, resizes to
+16x16; FLIR's ~50K raw annotations are subsampled to keep the combined
+dataset balanced — see `perception/real_data.py` for exact provenance and
+every caveat below).
 
-This is real, meaningful progress over the earlier fully-synthetic version,
-but it is still not field-ready. Specifically, before trusting this on a
-real disaster:
+This is real, meaningful progress over both the fully-synthetic version and
+the first real-data version (which still had a synthetic `hot_object`), but
+it is still not field-ready. Specifically, before trusting this on a real
+disaster:
 
-1. **No real `hot_object` data at all.** The single most important
-   real-world false-positive source for thermal survivor detection has zero
-   real examples here.
+1. **The one weakness that matters most is now measured, not assumed away:
+   real vehicles (`hot_object`) get misclassified as `human` 15.2% of the
+   time** (255/1678 on the real test set) — a genuine false-alarm risk, now
+   quantified with real data instead of being an untested gap. Human→animal
+   confusion stayed low (~1%), so the most dangerous failure mode (ignoring
+   a real survivor because it looked like wildlife) is still rare; the
+   less-dangerous-but-still-costly one (chasing a car thinking it's a
+   person) is not.
 2. **Pixel intensity (0-255 grayscale JPEG), not calibrated temperature.**
    These are consumer/research thermal camera photos, not radiometric data
    — there's no "this pixel is exactly 37°C" guarantee.
-3. **Small, imbalanced, and domain-mismatched real data.** ~1000 total real
-   patches, skewed toward background; and neither source dataset was
-   collected for disaster/SAR scenarios (one looks like general outdoor
-   footage, the other is wildlife-monitoring-style) — no rubble, no smoke,
-   no structural heat, no actual post-disaster scenes.
-4. **A newly discovered train/serve mismatch inside the live simulation
-   itself**: `sim/simulator.py` still renders simulated survivors/animals
-   through the *synthetic* generator (`thermal_sim.py`), since a simulated
-   scenario entity has no real photo to show the detector. Now that the
-   classifier is trained mostly on real data, a simulated "animal" tick can
-   get classified as `hot_object` instead of `animal` — still correctly
-   screened out of becoming a Target either way, but it's a visible sign
-   that the standalone classifier's real-data accuracy and the in-simulation
-   mission demo are no longer testing the same distribution. The 94.6%
+3. **Still domain-mismatched from an actual disaster scene.** None of the
+   three source datasets were collected for disaster/SAR scenarios (outdoor
+   general footage, wildlife monitoring, and street-level ADAS driving
+   footage respectively) — no rubble, no smoke, no structural heat, no
+   actual post-disaster scenes.
+4. **The train/serve mismatch inside the live simulation persists**:
+   `sim/simulator.py` still renders simulated survivors/animals through the
+   *synthetic* generator (`thermal_sim.py`), since a simulated scenario
+   entity has no real photo to show the detector. The 82.3% real-test-set
    number is the one to trust for "how good is the CV model"; the
    in-simulation mission numbers (targets_resolved_frac, etc.) are a
    decision-architecture proxy, not a perception accuracy measurement.

@@ -1,6 +1,11 @@
-"""Builds hydra_x/perception/data/real_thermal_patches.npz from two real,
-public, CC-licensed thermal object-detection datasets on Hugging Face:
-Francesco/thermal-dogs-and-people-x6ejw and Francesco/thermal-cheetah-my4dp.
+"""Builds hydra_x/perception/data/real_thermal_patches.npz from real, public,
+CC-licensed thermal object-detection datasets on Hugging Face:
+Francesco/thermal-dogs-and-people-x6ejw, Francesco/thermal-cheetah-my4dp, and
+Francesco/flir-camera-objects (the real FLIR ADAS thermal dataset -- its
+"car" class is this project's first real example of the `hot_object` class:
+a real localized non-biological heat source in a real thermal image, i.e.
+the exact real-world false-positive pattern this whole classifier exists to
+screen out, not synthetic Gaussian blobs standing in for it).
 See real_data.py's module docstring for exactly what this data does and
 doesn't cover.
 
@@ -14,12 +19,20 @@ doesn't assume by default):
      urls = {
          'dogs_people.tar.gz': 'https://huggingface.co/datasets/Francesco/thermal-dogs-and-people-x6ejw/resolve/main/dataset.tar.gz',
          'cheetah.tar.gz': 'https://huggingface.co/datasets/Francesco/thermal-cheetah-my4dp/resolve/main/dataset.tar.gz',
+         'flir.tar.gz': 'https://huggingface.co/datasets/Francesco/flir-camera-objects/resolve/main/dataset.tar.gz',
      }
      for name, url in urls.items():
          req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-         with urllib.request.urlopen(req, timeout=60) as r, open(name, 'wb') as f:
+         with urllib.request.urlopen(req, timeout=120) as r, open(name, 'wb') as f:
              f.write(r.read())
-         tarfile.open(name).extractall(name.replace('.tar.gz', ''))
+         # FLIR's filenames contain ':' (timestamps), invalid on Windows --
+         # sanitize on extraction rather than assume a POSIX filesystem.
+         import re
+         out_dir = name.replace('.tar.gz', '') + ('/extracted' if name == 'flir.tar.gz' else '')
+         with tarfile.open(name) as tf:
+             for m in tf.getmembers():
+                 m.name = '/'.join(re.sub(r'[:<>\"|?*]', '_', p) for p in m.name.split('/'))
+                 tf.extract(m, out_dir)
      "
 
   2. Run this script, pointing at that working directory:
@@ -39,7 +52,7 @@ import numpy as np
 from PIL import Image
 
 PATCH_SIZE = 16
-CLASSES = ["background", "human", "animal", "hot_object"]  # hot_object has no real source here; stays synthetic-only
+CLASSES = ["background", "human", "animal", "hot_object"]
 
 DATASETS = [
     {
@@ -49,6 +62,15 @@ DATASETS = [
     {
         "root_suffix": "cheetah/home/zuppif/Documents/Work/RoboFlow/ODinW-RF100-challenge/rf100/thermal-cheetah-my4dp",
         "category_map": {"cheetah": "animal", "human": "human"},
+    },
+    {
+        "root_suffix": "flir/extracted/home/zuppif/Documents/Work/RoboFlow/ODinW-RF100-challenge/rf100/flir-camera-objects",
+        "category_map": {"car": "hot_object", "dog": "animal", "person": "human"},
+        # FLIR has tens of thousands of annotations (mostly "car" and
+        # "person") -- capping images per split keeps the combined dataset
+        # balanced instead of letting FLIR's volume swamp the other two
+        # datasets' contributions to the human/animal classes.
+        "max_images_per_split": 350,
     },
 ]
 SPLIT_DIRS = {"train": "train", "validation": "valid", "test": "test"}
@@ -76,7 +98,8 @@ def _resize_region(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> np.nd
     return np.asarray(region.resize((PATCH_SIZE, PATCH_SIZE), Image.BILINEAR), dtype=float)
 
 
-def _process_split(root: Path, category_map: dict, split_dir: str, rng: np.random.Generator):
+def _process_split(root: Path, category_map: dict, split_dir: str, rng: np.random.Generator,
+                    max_images: int | None = None):
     ann_path = root / split_dir / "_annotations.coco.json"
     if not ann_path.exists():
         return [], []
@@ -87,8 +110,13 @@ def _process_split(root: Path, category_map: dict, split_dir: str, rng: np.rando
     for ann in coco["annotations"]:
         anns_by_image.setdefault(ann["image_id"], []).append(ann)
 
+    image_items = list(images.items())
+    if max_images is not None and len(image_items) > max_images:
+        idx = rng.choice(len(image_items), size=max_images, replace=False)
+        image_items = [image_items[i] for i in idx]
+
     X, y = [], []
-    for image_id, im_meta in images.items():
+    for image_id, im_meta in image_items:
         img_path = root / split_dir / im_meta["file_name"]
         if not img_path.exists():
             continue
@@ -151,8 +179,9 @@ def main():
     all_splits = {"train": ([], []), "validation": ([], []), "test": ([], [])}
     for ds in DATASETS:
         root = working_dir / ds["root_suffix"]
+        max_images = ds.get("max_images_per_split")
         for split_key, split_dir in SPLIT_DIRS.items():
-            X, y = _process_split(root, ds["category_map"], split_dir, rng)
+            X, y = _process_split(root, ds["category_map"], split_dir, rng, max_images=max_images)
             all_splits[split_key][0].extend(X)
             all_splits[split_key][1].extend(y)
             print(f"{ds['root_suffix'].split('/')[-1]} / {split_key}: {len(X)} patches")

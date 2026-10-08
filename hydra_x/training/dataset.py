@@ -205,3 +205,66 @@ def generate_full_dataset(scenario_ids: list[str], ticks_per_scenario: int = 240
                             difficulty: str = "normal", seed_base: int = 1000) -> list[ScenarioRollout]:
     return [rollout_full(sid, seed_base + i, ticks=ticks_per_scenario, difficulty=difficulty)
             for i, sid in enumerate(scenario_ids)]
+
+
+def rollout_full_mixed(scenario_id: str, seed: int, pipeline, policy_prob: float,
+                        ticks: int = 240, dt: float = 1.0, difficulty: str = "normal") -> ScenarioRollout:
+    """Stage-B (DAgger-style, spec section 26) rollout: identical recording
+    to `rollout_full` (every tick is ALWAYS labeled with the rule-based
+    oracle's action, regardless of what actually moved the agents -- that
+    label is the supervision signal), but the simulator is driven, with
+    probability `policy_prob` per agent per tick, by the *current* HSN
+    pipeline's own proposed action instead of the oracle's.
+
+    This is the point of DAgger: `rollout_full`'s pure-oracle trajectories
+    only ever visit states the oracle itself would reach, so a policy
+    trained purely on them (Stage A behavior cloning) never sees, and never
+    learns to recover from, the states its OWN imperfect actions lead to.
+    Mixing the policy into the rollout -- while still labeling every state
+    with what the oracle would have done there -- directly targets that
+    compounding-distribution-shift failure mode (see
+    docs/ablation_results.md for the empirical symptom this was built to
+    fix: live-mission action agreement was *worse* than windowed imitation
+    accuracy for the full architecture).
+    """
+    from hydra_x.hsn.sgn import SwarmGraphNetwork
+
+    scenario = generate_scenario(scenario_id, seed, difficulty=difficulty)
+    sim = AgesSimulator(scenario, dt=dt)
+    planner = RuleBasedPlanner()
+    pipeline.twe.reset()
+    rng = random.Random(seed + 777)
+
+    rollout = ScenarioRollout(scenario_id=scenario_id, raw_feats=[], edges=[], agent_ticks=[],
+                               meta_features=[], phase_labels=[])
+
+    for _ in range(ticks):
+        world = sim.snapshot()
+        oracle_decisions = planner.decide(world)
+        phase = planner.infer_phase(world)
+
+        raw_feats = {aid: featurize_agent(world.agents[aid], world) for aid in oracle_decisions}
+        edges = SwarmGraphNetwork.build_edges(world, list(raw_feats.keys()))
+
+        agent_ticks = {}
+        for agent_id, decision in oracle_decisions.items():
+            agent = world.agents[agent_id]
+            task_type = _task_type_for(agent, decision, sim.snake.deployed)
+            agent_ticks[agent_id] = AgentTick(task_type=task_type, action=decision.action)
+
+        rollout.raw_feats.append(raw_feats)
+        rollout.edges.append(edges)
+        rollout.agent_ticks.append(agent_ticks)
+        rollout.meta_features.append(summarize_world(world))
+        rollout.phase_labels.append(phase)
+
+        hsn_decisions = pipeline.decide(world) if policy_prob > 0 else {}
+        commands = {}
+        for agent_id, od in oracle_decisions.items():
+            use_policy = policy_prob > 0 and agent_id in hsn_decisions and rng.random() < policy_prob
+            d = hsn_decisions[agent_id] if use_policy else od
+            agent = world.agents[agent_id]
+            commands[agent_id] = to_command(agent, d.action, world, d.target_id)
+        sim.step(commands)
+
+    return rollout
