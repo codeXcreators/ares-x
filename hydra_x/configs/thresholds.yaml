@@ -1,0 +1,24 @@
+# HYDRA-X safety/mission thresholds (spec_doc-2.md section 55).
+# No safety threshold should be hardcoded in model code -- everything the
+# rule-based planner, HSN pipeline, and safety shield enforce is read from
+# here (hydra_x/config.py loads + validates this file).
+
+safety:
+  snake:
+    min_battery_return: 0.30      # fraction; below this, snake must RETURN
+    min_communication: 0.60       # below this, snake must HOLD/RETREAT/REQUEST_RELAY
+    max_gas: 0.55                 # severity in [0,1]; above this -> RETREAT/STOP
+    max_temperature_c: 55.0
+    min_joint_health: 0.40
+  uav:
+    min_battery_return: 0.20
+    min_communication: 0.35
+
+mission:
+  max_time_sec: 600
+  target_association_radius_m: 3.0
+
+task_assignment:
+  carrier_role: "carrier"
+  relay_role: "relay"
+  scout_role: "scout"

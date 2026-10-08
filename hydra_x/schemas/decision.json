@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MissionDecision",
+  "description": "Mission decision + safety result contracts (spec_doc-2.md section 39.3/39.4).",
+  "type": "object",
+  "required": ["decision_id", "agent_id", "action", "confidence", "safety_result"],
+  "properties": {
+    "timestamp": {"type": "number"},
+    "decision_id": {"type": "string"},
+    "agent_id": {"type": "string"},
+    "task_id": {"type": "string"},
+    "action": {"type": "string"},
+    "target_id": {"type": ["string", "null"]},
+    "priority": {"type": "string"},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "reason": {"type": "string"},
+    "factors": {"type": "object"},
+    "required_conditions": {"type": "object"},
+    "safety_result": {
+      "type": "object",
+      "properties": {
+        "status": {"type": "string", "enum": ["approved", "modified", "blocked", "pending"]},
+        "original_action": {"type": "string"},
+        "final_action": {"type": "string"},
+        "violations": {"type": "array", "items": {"type": "string"}},
+        "rules_checked": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

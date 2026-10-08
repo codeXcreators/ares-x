@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorldState",
+  "description": "Unified world-state representation (spec_doc-2.md section 9.2).",
+  "type": "object",
+  "required": ["mission", "agents", "targets", "hazards", "communication"],
+  "properties": {
+    "mission": {"type": "object"},
+    "environment": {"type": "object"},
+    "agents": {"type": "array", "items": {"$ref": "agent_state.json"}},
+    "targets": {"type": "array"},
+    "hazards": {"type": "array"},
+    "communication": {"type": "object"},
+    "resources": {"type": "object"},
+    "events": {"type": "array"}
+  }
+}

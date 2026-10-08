@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AgentState",
+  "description": "Union schema for UAV and Snake agent state (spec_doc-2.md sections 10-11).",
+  "type": "object",
+  "required": ["agent_id", "agent_type", "timestamp", "position", "battery_percentage", "health_status"],
+  "properties": {
+    "agent_id": {"type": "string"},
+    "agent_type": {"type": "string", "enum": ["uav", "snake"]},
+    "timestamp": {"type": "number"},
+    "position": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "orientation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "velocity": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "battery_percentage": {"type": "number", "minimum": 0, "maximum": 100},
+    "estimated_remaining_time_sec": {"type": "number"},
+    "communication_quality": {"type": "number", "minimum": 0, "maximum": 1},
+    "packet_loss": {"type": "number", "minimum": 0, "maximum": 1},
+    "latency_ms": {"type": "number"},
+    "current_role": {"type": "string"},
+    "current_task": {"type": "string"},
+    "health_status": {"type": "string", "enum": ["normal", "degraded", "fault"]},
+    "payload_type": {"type": ["string", "null"]},
+    "payload_status": {"type": "string"},
+    "gas_level": {"type": "number"},
+    "temperature_c": {"type": "number"},
+    "joint_health": {"type": "number", "minimum": 0, "maximum": 1},
+    "movement_status": {"type": "string"},
+    "capabilities": {"type": "object"}
+  }
+}
