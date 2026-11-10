@@ -1,26 +1,69 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-bg: #09090d;
+  --color-fg: #ece6df;
+  --color-dim: #8d8892;
+  --color-rule: rgba(236, 230, 223, 0.16);
+  --color-hot: #fb8761;
+  --color-deep: #b5367a;
+  --color-cream: #fcfdbf;
+
+  --font-display: var(--font-big-shoulders), sans-serif;
+  --font-body: var(--font-instrument), sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
+@layer base {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --bg: #09090d;
+    --fg: #ece6df;
+    --dim: #8d8892;
+    --hot: #fb8761;
+    --deep: #b5367a;
+    --cream: #fcfdbf;
+    --rule: rgba(236, 230, 223, 0.16);
+    color-scheme: dark;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-instrument), "Instrument Sans", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: #fb8761;
+    color: #09090d;
+  }
+
+  :focus-visible {
+    outline: 3px solid #fb8761;
+    outline-offset: 3px;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.big {
+  font-family: var(--font-big-shoulders), "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 0.84;
+  letter-spacing: -0.01em;
+}
+
+@keyframes progressFill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
 }
