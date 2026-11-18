@@ -24,6 +24,7 @@ class MetricsEngine:
     def __init__(self) -> None:
         self.samples: list[StepSample] = []
         self.disconnect_events = 0
+        self.available_steps = 0
         self._was_disconnected = False
 
     def record_step(self, state: SwarmState) -> None:
@@ -47,6 +48,7 @@ class MetricsEngine:
         )
 
         is_disc = state.global_network_state == NetworkState.DISCONNECTED
+        self.available_steps += state.global_network_state in (NetworkState.HEALTHY, NetworkState.DEGRADED)
         if is_disc and not self._was_disconnected:
             self.disconnect_events += 1
         self._was_disconnected = is_disc
@@ -72,7 +74,7 @@ class MetricsEngine:
         mean_latency = sum(latencies) / len(latencies) if latencies else 0.0
         mean_pdr = sum(s.mean_pdr for s in self.samples) / n if n else 0.0
         connectivity_availability = (
-            sum(1 for s in self.samples if s.network_state in ("HEALTHY", "DEGRADED")) / n
+            self.available_steps / n
             if n
             else 0.0
         )

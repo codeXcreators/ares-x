@@ -1,226 +1,124 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import { Play, Pause, History, X, Film } from "lucide-react";
-import { SwarmState } from "@/types/swarm";
+import { useEffect, useState } from "react";
+import { Download, Film, Pause, Play, Save, X } from "lucide-react";
+import { backendRequest } from "@/hooks/useSwarmWebSocket";
+import type { SwarmState } from "@/types/swarm";
 
-interface ReplayScrubberProps {
-  currentTime: number;
-  duration?: number;
-  isPaused: boolean;
-  onTogglePause: () => void;
-  onSeek?: (time: number) => void;
-  replayFrame: SwarmState | null;
-  onFrame: (frame: SwarmState | null) => void;
+type RunMeta = {
+  session_id: string; scenario: string; seed: number; frames: number;
+  first_ts: number; last_ts: number; source_revision: string | null; flight_controller: string;
+};
+export type Recording = { meta: RunMeta; frames: SwarmState[]; events: unknown[]; schedule: unknown[] };
+
+export function downloadFile(name: string, data: string, type: string) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-interface RunMeta {
-  session_id: string;
-  frames: number;
-  first_ts: number;
-  last_ts: number;
-  size_kb: number;
-}
+const button = "inline-flex items-center justify-center gap-2 rounded-md border border-[#38515a] px-3 py-2 text-xs text-slate-100 hover:bg-[#253940] disabled:opacity-40";
 
-const API_BASE = typeof window !== "undefined" ? `http://${window.location.hostname}:8000` : "http://localhost:8000";
-
-export default function ReplayScrubber({
-  currentTime,
-  duration = 600,
-  isPaused,
-  onTogglePause,
-  replayFrame,
-  onFrame,
-}: ReplayScrubberProps) {
-  const incidents = [
-    { time: 180, label: "UAV 03 Failure", color: "bg-red-500" },
-    { time: 240, label: "RF Packet Loss", color: "bg-amber-500" },
-    { time: 300, label: "SOS Flash Alert", color: "bg-purple-500" },
-  ];
-
+export default function ReplayScrubber({ live, canSave, recording, onRecording, index, onIndex }: {
+  live: SwarmState; canSave: boolean; recording: Recording | null;
+  onRecording: (run: Recording | null) => void; index: number; onIndex: (index: number) => void;
+}) {
   const [runs, setRuns] = useState<RunMeta[]>([]);
-  const [showRuns, setShowRuns] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [frames, setFrames] = useState<SwarmState[]>([]);
-  const [idx, setIdx] = useState(0);
+  const [selected, setSelected] = useState("");
+  const [speed, setSpeed] = useState(1);
   const [playing, setPlaying] = useState(false);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const idxRef = useRef(0);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const frames = recording?.frames;
+  const current = frames?.[index] ?? live;
+  const next = frames?.[index + 1];
 
   useEffect(() => {
-    idxRef.current = idx;
-  }, [idx]);
-
-  const inReplay = replayFrame !== null;
-
-  useEffect(() => {
-    if (!showRuns && runs.length === 0) {
-      fetch(`${API_BASE}/api/runs`)
-        .then((r) => r.json())
-        .then((d) => setRuns(d.runs ?? []))
-        .catch(() => setRuns([]));
-    }
-  }, [showRuns, runs.length]);
+    if (!canSave) return;
+    const abort = new AbortController();
+    backendRequest<{ runs: RunMeta[] }>("/api/runs", undefined, abort.signal)
+      .then(result => setRuns(result.runs))
+      .catch(error => { if (!abort.signal.aborted) setMessage(error.message); });
+    return () => abort.abort();
+  }, [canSave]);
 
   useEffect(() => {
-    if (playing && frames.length > 0) {
-      timerRef.current = setInterval(() => {
-        const next = idxRef.current + 1;
-        if (next >= frames.length) {
-          setPlaying(false);
-        } else {
-          setIdx(next);
-          idxRef.current = next;
-          onFrame(frames[next]);
-        }
-      }, 400);
-    }
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [playing, frames, onFrame]);
+    if (!playing || !next) return;
+    const timer = setTimeout(() => onIndex(index + 1), Math.max(16, (next.timestamp - current.timestamp) * 1000 / speed));
+    return () => clearTimeout(timer);
+  }, [playing, next, current.timestamp, index, onIndex, speed]);
 
-  const loadRun = async (sessionId: string) => {
-    setLoading(true);
+  async function save() {
+    setBusy(true);
+    setMessage("");
     try {
-      const res = await fetch(`${API_BASE}/api/runs/${sessionId}?stride=20&max_frames=600`);
-      const data = await res.json();
-      if (data.frames && data.frames.length > 0) {
-        setFrames(data.frames);
-        setIdx(0);
-        idxRef.current = 0;
-        setPlaying(false);
-        onFrame(data.frames[0]);
-        setShowRuns(false);
-      }
+      const meta = await backendRequest<RunMeta>("/api/runs/save", { run_id: live.metrics.session_id });
+      setRuns(previous => [meta, ...previous.filter(run => run.session_id !== meta.session_id)]);
+      setSelected(meta.session_id);
+      setMessage(`Saved ${meta.frames} telemetry frames through T+${meta.last_ts.toFixed(1)}s.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not save recording.");
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
-  };
-
-  const exitReplay = () => {
-    setPlaying(false);
-    setFrames([]);
-    setIdx(0);
-    idxRef.current = 0;
-    onFrame(null);
-  };
-
-
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
-  };
-
-  // ---------- REPLAY MODE ----------
-  if (inReplay && replayFrame) {
-    const total = frames.length;
-    return (
-      <div className="w-full bg-purple-950/40 rounded-xl border border-purple-700/60 px-4 py-2.5 flex items-center gap-4 font-mono">
-        <div className="flex items-center gap-2">
-          <Film size={16} className="text-purple-300" />
-          <span className="text-xs font-bold text-purple-200 uppercase tracking-wider hidden sm:inline">Replay</span>
-        </div>
-        <button
-          onClick={() => setPlaying((p) => !p)}
-          className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-purple-400 text-slate-300 hover:text-purple-300 transition"
-        >
-          {playing ? <Pause size={14} /> : <Play size={14} />}
-        </button>
-        <div className="text-xs text-purple-200 font-bold w-14">{formatTime(replayFrame.timestamp)}</div>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(0, total - 1)}
-          value={idx}
-          onChange={(e) => {
-            const n = Number(e.target.value);
-            setIdx(n);
-            onFrame(frames[n]);
-            setPlaying(false);
-          }}
-          className="flex-1 accent-purple-400"
-        />
-        <div className="text-xs text-slate-400">
-          frame {idx + 1}/{total}
-        </div>
-        <button
-          onClick={exitReplay}
-          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-slate-900 border border-slate-700 hover:border-purple-400 text-slate-300 transition"
-        >
-          <X size={12} /> LIVE
-        </button>
-      </div>
-    );
   }
 
-  // ---------- LIVE MODE ----------
-  const progressPercent = Math.min(100, (currentTime / duration) * 100);
+  async function load() {
+    setBusy(true);
+    setMessage("");
+    setPlaying(false);
+    try {
+      const run = await backendRequest<Recording>(`/api/runs/${encodeURIComponent(selected)}`);
+      if (!run.frames?.length) throw new Error("The recording contains no frames.");
+      onIndex(0);
+      onRecording(run);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not load recording.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function exportRun() {
+    if (!recording) return;
+    downloadFile(`ares-${recording.meta.session_id}.json`, JSON.stringify(recording), "application/json");
+  }
 
   return (
-    <div className="w-full bg-slate-950 rounded-xl border border-slate-800 px-4 py-2.5 flex items-center gap-4 font-mono relative">
-      <div className="flex items-center gap-2">
-        <History size={16} className="text-cyan-400" />
-        <span className="text-xs font-bold text-slate-300 uppercase tracking-wider hidden sm:inline">Mission Timeline</span>
-      </div>
-      <button
-        onClick={onTogglePause}
-        className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-500 text-slate-300 hover:text-cyan-400 transition"
-      >
-        {isPaused ? <Play size={14} /> : <Pause size={14} />}
-      </button>
-      <div className="text-xs text-cyan-300 font-bold w-14">{formatTime(currentTime)}</div>
-      <div className="flex-1 relative flex items-center">
-        <div className="w-full bg-slate-800 h-2 rounded-full relative overflow-visible">
-          <div
-            className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 rounded-full transition-all duration-150"
-            style={{ width: `${progressPercent}%` }}
-          />
-          {incidents.map((inc, i) => {
-            const pinPercent = (inc.time / duration) * 100;
-            return (
-              <div
-                key={i}
-                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 group cursor-pointer"
-                style={{ left: `${pinPercent}%` }}
-                title={`${inc.label} at T+${inc.time}s`}
-              >
-                <div className={`w-2.5 h-2.5 rounded-full ${inc.color} border border-slate-900 ring-2 ring-slate-950 shadow-[0_0_6px_currentColor]`} />
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 hidden group-hover:block bg-slate-900 text-slate-200 text-[10px] px-2 py-1 rounded border border-slate-700 whitespace-nowrap shadow-lg z-30">
-                  {inc.label} (T+{inc.time}s)
-                </div>
-              </div>
-            );
-          })}
+    <section className="rounded-xl border border-[#2b424b] bg-[#101c23] p-4" aria-label="Simulation replay">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-white"><Film size={16} className="text-teal-300" /> Recorded runs</h2>
+        <div className="flex flex-wrap gap-2">
+          <button className={button} disabled={!canSave || busy || !!recording} onClick={() => void save()}><Save size={14} /> Save current run</button>
+          <select aria-label="Saved run" className="max-w-64 rounded-md border border-[#38515a] bg-[#14252d] px-2 py-1 text-xs" value={selected}
+            disabled={busy} onChange={event => setSelected(event.target.value)}>
+            <option value="">Select recording</option>
+            {runs.map(run => <option key={run.session_id} value={run.session_id}>{run.scenario} · seed {run.seed} · {run.last_ts.toFixed(1)}s · {run.session_id.slice(0, 7)}</option>)}
+          </select>
+          <button className={button} disabled={!selected || busy} onClick={() => void load()}>Load replay</button>
         </div>
       </div>
-      <div className="text-xs text-slate-500 font-mono">{formatTime(duration)}</div>
-      <div className="relative">
-        <button
-          onClick={() => setShowRuns((v) => !v)}
-          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-slate-900 border border-slate-700 hover:border-cyan-500 text-slate-300 transition"
-        >
-          <Film size={12} /> {loading ? "..." : `REPLAY (${runs.length})`}
-        </button>
-        {showRuns && (
-          <div className="absolute bottom-9 right-0 w-72 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-40">
-            {runs.length === 0 && <div className="p-3 text-[11px] text-slate-500">No recorded runs found.</div>}
-            {runs.map((r) => (
-              <button
-                key={r.session_id}
-                onClick={() => loadRun(r.session_id)}
-                className="w-full text-left px-3 py-2 hover:bg-slate-800 border-b border-slate-800 last:border-0 transition"
-              >
-                <div className="text-[11px] font-bold text-slate-200 font-mono">{r.session_id}</div>
-                <div className="text-[10px] text-slate-500 font-mono">
-                  {r.frames} frames · T+{r.first_ts.toFixed(0)}–{r.last_ts.toFixed(0)}s · {r.size_kb} KB
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+      {recording && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[#2b424b] pt-3">
+          <button className={button} onClick={() => {
+            if (!next) { onIndex(0); setPlaying(true); } else setPlaying(!playing);
+          }}>{playing && next ? <Pause size={14} /> : <Play size={14} />}{playing && next ? "Pause" : "Play"}</button>
+          <span className="min-w-20 font-mono text-xs text-teal-200">T+{current.timestamp.toFixed(1)}s</span>
+          <input type="range" aria-label="Replay frame" min="0" max={recording.frames.length - 1} value={index} className="min-w-28 flex-1 accent-teal-400"
+            onChange={event => { setPlaying(false); onIndex(Number(event.target.value)); }} />
+          <select aria-label="Playback speed" className="rounded border border-[#38515a] bg-[#14252d] p-1.5 text-xs" value={speed}
+            onChange={event => setSpeed(Number(event.target.value))}>
+            {[0.25, 0.5, 1, 2, 4].map(value => <option key={value} value={value}>{value}×</option>)}
+          </select>
+          <button className={button} onClick={exportRun}><Download size={14} /> Run JSON</button>
+          <button className={button} onClick={() => { setPlaying(false); onRecording(null); }}><X size={14} /> Exit replay</button>
+          <p className="basis-full text-xs text-slate-400">Seed {recording.meta.seed} · {recording.meta.flight_controller} · source {recording.meta.source_revision?.slice(0, 8) ?? "unavailable"}</p>
+        </div>
+      )}
+      {message && <p role="status" className="mt-2 text-xs text-slate-300">{message}</p>}
+    </section>
   );
 }

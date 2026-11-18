@@ -52,14 +52,21 @@ def build_links(state: SwarmState) -> None:
     state.links.clear()
     alive = state.alive_uavs()
 
+    def add_link(a: str, b: str, distance: float, comm_range: float) -> None:
+        key = tuple(sorted((a, b)))
+        override = state.degraded_links.get(key, {})
+        if override.get("outage"):
+            return
+        pdr = _pdr_from_distance(distance, comm_range) * (1.0 - override.get("packet_loss", 0.0))
+        latency = _latency_from_distance(distance, comm_range) + override.get("delay_ms", 0.0)
+        state.links[key] = LinkMetric(a, b, distance, pdr, latency)
+
     # UAV <-> GCS virtual links
     for u in alive:
         d = dist(u.position, state.gcs_position)
         comm_range = u.comm_range
         if d <= comm_range:
-            pdr = _pdr_from_distance(d, comm_range)
-            lat = _latency_from_distance(d, comm_range)
-            state.links[(GCS_ID, u.id)] = LinkMetric(GCS_ID, u.id, d, pdr, lat)
+            add_link(GCS_ID, u.id, d, comm_range)
 
     # UAV <-> UAV links
     for i, a in enumerate(alive):
@@ -67,13 +74,7 @@ def build_links(state: SwarmState) -> None:
             d = dist(a.position, b.position)
             comm_range = min(a.comm_range, b.comm_range)
             if d <= comm_range:
-                pdr = _pdr_from_distance(d, comm_range)
-                lat = _latency_from_distance(d, comm_range)
-                key = tuple(sorted((a.id, b.id)))
-                override = state.degraded_links.get(key)
-                if override:
-                    pdr = max(0.0, pdr * (1.0 - override["packet_loss"]))
-                state.links[key] = LinkMetric(a.id, b.id, d, pdr, lat)
+                add_link(a.id, b.id, d, comm_range)
 
     # update neighbor lists
     for u in alive:

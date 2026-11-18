@@ -21,7 +21,11 @@ import csv
 import glob
 import json
 import os
+import subprocess
 import sys
+from dataclasses import asdict
+from pathlib import Path
+from uuid import uuid4
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -33,29 +37,31 @@ from ares.relay import GraphRelayAllocator
 from ares.baselines import StaticTaskAllocator, StaticRelayAllocator
 
 
-def build_policy(name: str):
+def build_policy(name: str, repeat_surveys: bool = True):
     if name == "baseline_A":
         return StaticTaskAllocator(), StaticRelayAllocator()
     if name == "baseline_B":
-        return GreedyPriorityAllocator(), StaticRelayAllocator()
+        return GreedyPriorityAllocator(repeat_surveys=repeat_surveys), StaticRelayAllocator()
     if name == "baseline_C":
-        return GreedyPriorityAllocator(), GraphRelayAllocator(use_resilience_map=False, proactive=False)
+        return GreedyPriorityAllocator(repeat_surveys=repeat_surveys), GraphRelayAllocator(use_resilience_map=False, proactive=False)
     if name == "proposed":
-        return GreedyPriorityAllocator(), GraphRelayAllocator(use_resilience_map=True, proactive=True)
+        return GreedyPriorityAllocator(repeat_surveys=repeat_surveys), GraphRelayAllocator(use_resilience_map=True, proactive=True)
     raise ValueError(f"unknown policy {name}")
 
 
 POLICIES = ["baseline_A", "baseline_B", "baseline_C", "proposed"]
 
 
-def run_one(scenario_path: str, policy_name: str, seed: int) -> dict:
+def run_one(scenario_path: str, policy_name: str, seed: int, logs: Path | None = None,
+            source_revision: str | None = None) -> dict:
     scenario = Scenario.load(scenario_path)
     scenario = copy.deepcopy(scenario)
     scenario.seed = seed
-    return _run_scenario(scenario, policy_name, seed)
+    return _run_scenario(scenario, policy_name, seed, logs, source_revision)
 
 
-def run_one_generated(seed: int, policy_name: str) -> dict:
+def run_one_generated(seed: int, policy_name: str, logs: Path | None = None,
+                      source_revision: str | None = None) -> dict:
     """Unlike run_one's fixed-geometry scenarios (where `seed` is recorded
     but doesn't change the topology - none of the shipped allocators
     consume randomness), here `seed` drives scenario_generator.py to
@@ -64,16 +70,29 @@ def run_one_generated(seed: int, policy_name: str) -> dict:
     replaying identical runs under different seed labels."""
     raw = generate_scenario(seed=seed)
     scenario = Scenario.from_dict(raw)
-    return _run_scenario(scenario, policy_name, seed)
+    return _run_scenario(scenario, policy_name, seed, logs, source_revision)
 
 
-def _run_scenario(scenario, policy_name: str, seed: int) -> dict:
-    task_allocator, relay_allocator = build_policy(policy_name)
+def _run_scenario(scenario, policy_name: str, seed: int, logs: Path | None,
+                  source_revision: str | None) -> dict:
+    task_allocator, relay_allocator = build_policy(policy_name, repeat_surveys=scenario.repeat_surveys)
     sim = Simulator(scenario, task_allocator=task_allocator, relay_allocator=relay_allocator)
     summary = sim.run()
     summary["policy"] = policy_name
     summary["scenario"] = scenario.name
     summary["seed"] = seed
+    summary["event_schedule"] = [
+        {**event.data, "scheduled_time": event.time}
+        for event in sim.events
+    ]
+    if logs is not None:
+        run_id = uuid4().hex
+        log_path = logs / f"{run_id}.json"
+        summary.update(run_id=run_id, source_revision=source_revision,
+                       log_file=log_path.relative_to(logs.parent).as_posix())
+        with log_path.open("w", encoding="utf-8") as stream:
+            json.dump({"summary": summary, "events": [asdict(item) for item in sim.log.entries]},
+                      stream, indent=2, allow_nan=False)
     return summary
 
 
@@ -112,7 +131,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    os.makedirs(args.out_dir, exist_ok=True)
+    logs = Path(args.out_dir) / "run_logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    try:
+        source_revision = subprocess.check_output(
+            ["git", "-C", str(Path(__file__).resolve().parents[1]), "rev-parse", "HEAD"],
+            text=True, timeout=3, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        source_revision = None
     all_summaries = []
     rows = []
 
@@ -121,7 +148,7 @@ def main() -> None:
         for policy in args.policies:
             for seed in seeds[: args.generated]:
                 print(f"running generated(seed={seed}) :: {policy}", file=sys.stderr)
-                summary = run_one_generated(seed, policy)
+                summary = run_one_generated(seed, policy, logs, source_revision)
                 all_summaries.append(summary)
                 rows.append(flatten(summary))
     else:
@@ -130,7 +157,7 @@ def main() -> None:
             for policy in args.policies:
                 for seed in args.seeds:
                     print(f"running {os.path.basename(sp)} :: {policy} :: seed={seed}", file=sys.stderr)
-                    summary = run_one(sp, policy, seed)
+                    summary = run_one(sp, policy, seed, logs, source_revision)
                     all_summaries.append(summary)
                     rows.append(flatten(summary))
 

@@ -6,6 +6,8 @@ flows through this module so new scenarios never require code changes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
+import random
 from typing import Any
 import yaml
 
@@ -25,6 +27,18 @@ class ScenarioEvent:
     time: float
     type: str
     data: dict[str, Any]
+    time_window: tuple[float, float] | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScenarioEvent":
+        if "time_window" not in data:
+            return cls(data["time"], data["type"], data)
+        if "time" in data:
+            raise ValueError("A scenario event must specify time or time_window, not both")
+        start, end = data["time_window"]
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end):
+            raise ValueError("time_window must contain ordered, finite, nonnegative seconds")
+        return cls(start, data["type"], data, (start, end))
 
 
 @dataclass
@@ -49,6 +63,17 @@ class Scenario:
     # optional true-vehicle parameters for the dynamic flight model
     # (alpha, mass, drag_coeff, wind); ignored by the kinematic simulator
     dynamics: dict[str, Any] | None = None
+    repeat_surveys: bool = True
+
+    def resolve_events(self) -> list[ScenarioEvent]:
+        rng = random.Random(self.seed)
+        events = [
+            event if event.time_window is None else ScenarioEvent(
+                rng.uniform(*event.time_window), event.type, event.data
+            )
+            for event in self.events
+        ]
+        return sorted(events, key=lambda event: event.time)
 
     @staticmethod
     def load(path: str) -> "Scenario":
@@ -76,7 +101,7 @@ class Scenario:
 
         events = sorted(
             (
-                ScenarioEvent(time=e["time"], type=e["type"], data=e)
+                ScenarioEvent.from_dict(e)
                 for e in raw.get("events", [])
             ),
             key=lambda e: e.time,
@@ -103,4 +128,5 @@ class Scenario:
             pois=pois,
             events=events,
             dynamics=raw.get("dynamics"),
+            repeat_surveys=sc.get("repeat_surveys", True),
         )
