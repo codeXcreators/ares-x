@@ -7,23 +7,30 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import gzip
 import json
 import logging
 import os
+import re
+import subprocess
 import sys
+from pathlib import Path
+from uuid import uuid4
 from contextlib import asynccontextmanager
-from typing import Optional, Set
+from dataclasses import asdict
+from typing import Literal, Optional, Set
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Ensure repository root is on sys.path
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from ares.scenario import Scenario
+from ares.scenario import Scenario, ScenarioEvent
+from ares.network import GCS_ID
 from ares.sim import Simulator
 from ares.state import Health, Role, PoI, PoIStatus, dist
 from ares.bridge import to_frontend_state
@@ -33,6 +40,20 @@ logger = logging.getLogger("ares.server")
 
 SCENARIOS_DIR = os.path.join(REPO_ROOT, "config", "scenarios")
 RESULTS_RAW_DIR = os.path.join(REPO_ROOT, "results", "raw")
+RECORDINGS_DIR = Path(RESULTS_RAW_DIR) / "recordings"
+
+
+def source_revision() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", REPO_ROOT, "rev-parse", "HEAD"], text=True, timeout=3,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+SOURCE_REVISION = source_revision()
 
 
 class SimulationManager:
@@ -44,11 +65,12 @@ class SimulationManager:
         self.twin_sim: Optional[Simulator] = None
         self.flight_controller: str = os.environ.get("ARES_FLIGHT", "kinematic")
         self.is_paused: bool = False
+        self.is_stopped: bool = False
         self.session_id: str = "live_session"
         self.active_websockets: Set[WebSocket] = set()
         self.loop_task: Optional[asyncio.Task] = None
         self.recorded_frames: list[dict] = []
-        self.max_recorded_frames: int = 3000
+        self.max_recorded_frames: int = 4000
         self.dt_step: float = 0.2
 
     def _init_sims(self):
@@ -73,7 +95,9 @@ class SimulationManager:
         self.reset()
         logger.info(f"Switched flight controller to {controller}")
 
-    def load_scenario(self, scenario_name: str) -> bool:
+    def load_scenario(self, scenario_name: str, seed: int | None = None) -> bool:
+        if not re.fullmatch(r"[\w.-]+", scenario_name) or scenario_name in {".", ".."}:
+            return False
         filename = scenario_name if scenario_name.endswith(".yaml") else f"{scenario_name}.yaml"
         path = os.path.join(SCENARIOS_DIR, filename)
         if not os.path.exists(path):
@@ -93,19 +117,22 @@ class SimulationManager:
         self.scenario_name = os.path.splitext(os.path.basename(path))[0]
         self.scenario_path = path
         self.scenario = Scenario.load(path)
-        self._init_sims()
-        self.is_paused = False
-        self.recorded_frames.clear()
-        self.session_id = f"live_{self.scenario_name}"
+        if seed is not None:
+            self.scenario.seed = seed
+        self.reset()
         logger.info(f"Loaded scenario '{self.scenario_name}' from {path} (flight={self.flight_controller})")
         return True
 
     def reset(self):
-        if self.scenario_path and os.path.exists(self.scenario_path):
+        if self.scenario is None and os.path.isfile(self.scenario_path):
             self.scenario = Scenario.load(self.scenario_path)
+        if self.scenario:
             self._init_sims()
             self.is_paused = False
+            self.is_stopped = False
             self.recorded_frames.clear()
+            self.session_id = uuid4().hex
+            self.recorded_frames.append(self.get_current_state_payload())
             logger.info(f"Simulation reset to t=0 (controller={self.flight_controller}).")
 
     def inject_uav_failure(self, target_uav: str, reason: str = "Operator injected failure"):
@@ -182,31 +209,20 @@ class SimulationManager:
         if not self.sim:
             return
         state = self.sim.state
-        expire_time = state.time + 60.0
         affected = 0
-        for (a, b), lk in list(state.links.items()):
-            u_a = state.uavs.get(a)
-            u_b = state.uavs.get(b)
-            if center and u_a and u_b:
-                d_a = dist(u_a.position, center)
-                d_b = dist(u_b.position, center)
+        for a, b in state.links:
+            if center is not None:
+                pos_a = state.uavs[a].position if a in state.uavs else state.gcs_position
+                pos_b = state.uavs[b].position if b in state.uavs else state.gcs_position
+                d_a = dist(pos_a, center)
+                d_b = dist(pos_b, center)
                 if min(d_a, d_b) > radius:
                     continue
-            key = tuple(sorted((a, b)))
-            state.degraded_links[key] = {
-                "packet_loss": loss_rate,
-                "expire_time": expire_time,
-            }
-            affected += 1
-            self.sim.log.emit(
-                state.time,
-                "LINK_DEGRADED",
-                source=f"{a},{b}",
+            self.sim.disturb_link(
+                a, b, packet_loss=loss_rate,
                 trigger="manual_operator_injection",
-                old_state="nominal",
-                new_state="degraded",
-                reason=f"injected RF loss {int(loss_rate*100)}%",
             )
+            affected += 1
         logger.info(f"Injected packet loss on {affected} links (rate={loss_rate})")
 
     def inject_emergency_poi(self, pid: str | None = None, name: str | None = None, position: list[float] | None = None, priority: float = 1.0):
@@ -241,13 +257,31 @@ class SimulationManager:
     def get_current_state_payload(self) -> dict:
         if not self.sim:
             return {}
-        return to_frontend_state(
+        payload = to_frontend_state(
             sim=self.sim,
             scenario_name=self.scenario_name,
             session_id=self.session_id,
             is_paused=self.is_paused,
             twin_sim=self.twin_sim,
         )
+        payload["source_revision"] = SOURCE_REVISION
+        if self.sim.state.time + 1e-8 >= self.sim.scenario.duration_seconds:
+            payload["mission_status"] = "FINISHED"
+        elif self.is_stopped:
+            payload["mission_status"] = "STOPPED"
+        else:
+            payload["mission_status"] = "PAUSED" if self.is_paused else "RUNNING"
+        return payload
+
+    def playback(self, action: str) -> None:
+        if action == "RESET":
+            self.reset()
+        elif action == "STOP":
+            self.is_stopped = self.is_paused = True
+        elif action == "PAUSE":
+            self.is_paused = True
+        elif action == "RESUME" and self.sim and not self.is_stopped:
+            self.is_paused = self.sim.state.time + 1e-8 >= self.sim.scenario.duration_seconds
 
 
 sim_mgr = SimulationManager()
@@ -281,16 +315,25 @@ async def simulation_tick_loop():
     while True:
         try:
             await asyncio.sleep(0.1)  # 10Hz tick rate
-            if not sim_mgr.sim or sim_mgr.is_paused:
+            if not sim_mgr.sim:
+                continue
+            if sim_mgr.is_paused:
+                await asyncio.sleep(0.9)
+                if sim_mgr.is_paused and sim_mgr.active_websockets:
+                    await broadcast(sim_mgr.get_current_state_payload())
                 continue
 
             # Advance simulator
-            sim_mgr.sim.step(dt=sim_mgr.dt_step)
+            dt = min(sim_mgr.dt_step, sim_mgr.sim.scenario.duration_seconds - sim_mgr.sim.state.time)
+            if dt <= 1e-8:
+                sim_mgr.is_paused = True
+                continue
+            sim_mgr.sim.step(dt=dt)
             if sim_mgr.twin_sim:
-                sim_mgr.twin_sim.step(dt=sim_mgr.dt_step)
+                sim_mgr.twin_sim.step(dt=dt)
 
             # Auto-loop or pause when duration reached
-            if sim_mgr.scenario and sim_mgr.sim.state.time >= sim_mgr.scenario.duration_seconds:
+            if sim_mgr.scenario and sim_mgr.sim.state.time + 1e-8 >= sim_mgr.scenario.duration_seconds:
                 sim_mgr.is_paused = True
 
             payload = sim_mgr.get_current_state_payload()
@@ -302,14 +345,7 @@ async def simulation_tick_loop():
 
             # Broadcast to all connected WebSockets
             if sim_mgr.active_websockets:
-                message = json.dumps(payload)
-                dead = set()
-                for ws in sim_mgr.active_websockets:
-                    try:
-                        await ws.send_text(message)
-                    except Exception:
-                        dead.add(ws)
-                sim_mgr.active_websockets.difference_update(dead)
+                await broadcast(payload)
 
         except asyncio.CancelledError:
             break
@@ -320,6 +356,15 @@ async def simulation_tick_loop():
 # ==============================================================================
 # REST API Endpoints
 # ==============================================================================
+
+async def broadcast(payload: dict) -> None:
+    message = json.dumps(payload)
+    for ws in list(sim_mgr.active_websockets):
+        try:
+            await ws.send_text(message)
+        except Exception:
+            sim_mgr.active_websockets.discard(ws)
+
 
 @app.get("/api/health")
 async def health_check():
@@ -346,6 +391,7 @@ async def list_scenarios():
                 "uav_count": sc.uav_count,
                 "num_pois": len(sc.pois),
                 "duration_seconds": sc.duration_seconds,
+                "seed": sc.seed,
             })
         except Exception:
             scenarios.append({
@@ -358,118 +404,173 @@ async def list_scenarios():
 
 class ScenarioSelectRequest(BaseModel):
     scenario: str
+    seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
 
 
 @app.post("/api/scenarios/select")
 async def select_scenario(req: ScenarioSelectRequest):
-    success = sim_mgr.load_scenario(req.scenario)
+    success = sim_mgr.load_scenario(req.scenario, req.seed)
     if not success:
         raise HTTPException(status_code=404, detail=f"Scenario '{req.scenario}' not found")
     # Broadcast new state immediately
     payload = sim_mgr.get_current_state_payload()
     if sim_mgr.active_websockets:
-        message = json.dumps(payload)
-        for ws in list(sim_mgr.active_websockets):
-            try:
-                await ws.send_text(message)
-            except Exception:
-                pass
+        await broadcast(payload)
     return {"status": "ok", "scenario": sim_mgr.scenario_name}
 
 
 class PlaybackRequest(BaseModel):
-    action: str  # "PAUSE", "RESUME", "RESET"
+    action: Literal["PAUSE", "RESUME", "RESET", "STOP"]
 
 
 @app.post("/api/sim/playback")
 async def control_playback(req: PlaybackRequest):
-    act = req.action.upper()
-    if act == "PAUSE":
-        sim_mgr.is_paused = True
-    elif act == "RESUME":
-        sim_mgr.is_paused = False
-    elif act == "RESET":
-        sim_mgr.reset()
+    sim_mgr.playback(req.action)
     payload = sim_mgr.get_current_state_payload()
     if sim_mgr.active_websockets:
-        message = json.dumps(payload)
-        for ws in list(sim_mgr.active_websockets):
-            try:
-                await ws.send_text(message)
-            except Exception:
-                pass
+        await broadcast(payload)
     return {"status": "ok", "is_paused": sim_mgr.is_paused}
 
 
+class ControllerRequest(BaseModel):
+    controller: Literal["kinematic", "nominal", "adaptive", "oracle"]
+
+
+@app.post("/api/sim/controller")
+async def select_controller(req: ControllerRequest):
+    sim_mgr.set_flight_controller(req.controller)
+    await broadcast(sim_mgr.get_current_state_payload())
+    return {"controller": sim_mgr.flight_controller}
+
+
+class DisturbanceRequest(BaseModel):
+    type: Literal["UAV_FAILURE", "LINK_OUTAGE", "LINK_DEGRADATION", "NEW_PRIORITY_POI", "DYNAMICS_CHANGE"]
+    time: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    uav_id: str | None = None
+    link: tuple[str, str] | None = None
+    duration: float = Field(default=30, gt=0, le=3600)
+    packet_loss: float = Field(default=0.65, ge=0, le=1)
+    delay_ms: float = Field(default=0, ge=0, le=60_000)
+    poi_id: str | None = Field(default=None, pattern=r"^[\w-]{1,48}$")
+    position: tuple[float, float, float] | None = None
+    priority: float = Field(default=1, ge=0, le=1)
+    alpha: float | None = Field(default=None, gt=0, le=1)
+    mass: float | None = Field(default=None, gt=0, le=3)
+    drag_coeff: float | None = Field(default=None, ge=0, le=3)
+
+
+class DisturbanceBatch(BaseModel):
+    run_id: str
+    events: list[DisturbanceRequest] = Field(min_length=1, max_length=20)
+
+
+@app.post("/api/disturbances/inject", status_code=202)
+async def schedule_disturbances(req: DisturbanceBatch):
+    sim = sim_mgr.sim
+    if not sim or req.run_id != sim_mgr.session_id or sim_mgr.is_stopped:
+        raise HTTPException(409, "Select an active simulation run")
+    nodes = {*sim.state.uavs, GCS_ID}
+    reserved_ids = {*sim.state.pois, *(event.data["poi_id"] for event in sim.events
+                                    if event.type == "NEW_PRIORITY_POI")}
+    staged = []
+    for request in req.events:
+        data = request.model_dump(exclude_none=True)
+        when = sim.state.time if request.time is None else request.time
+        if when < sim.state.time - 0.051 or when >= sim.scenario.duration_seconds - 1e-8:
+            raise HTTPException(422, "Injection time must be within the remaining simulation")
+        if request.type == "UAV_FAILURE" and request.uav_id not in sim.state.uavs:
+            raise HTTPException(422, "Choose a UAV in this run")
+        if request.type == "DYNAMICS_CHANGE" and (
+            sim.flight is None or request.uav_id not in {*sim.state.uavs, "all"}
+            or all(value is None for value in (request.alpha, request.mass, request.drag_coeff))
+        ):
+            raise HTTPException(422, "Choose a dynamic flight controller, vehicle and perturbation")
+        if request.type in {"LINK_OUTAGE", "LINK_DEGRADATION"} and (
+            not request.link or request.link[0] == request.link[1] or not set(request.link) <= nodes
+        ):
+            raise HTTPException(422, "Choose two distinct endpoints in this run")
+        if request.type == "NEW_PRIORITY_POI":
+            if not request.poi_id or request.poi_id in reserved_ids:
+                raise HTTPException(422, "Enter a unique PoI ID")
+            if not request.position or not all(
+                low <= value <= high for value, low, high in zip(
+                    request.position, sim.scenario.geofence_min, sim.scenario.geofence_max
+                )
+            ):
+                raise HTTPException(422, "PoI position must be within the geofence")
+            reserved_ids.add(request.poi_id)
+        staged.append(ScenarioEvent(time=max(when, sim.state.time), type=request.type, data=data))
+    sim.schedule_events(staged)
+    if sim_mgr.twin_sim:
+        sim_mgr.twin_sim.schedule_events(staged)
+    return {"scheduled": [round(event.time, 3) for event in staged]}
+
+
+def recording_info(frames: list[dict]) -> dict:
+    first, last = frames[0], frames[-1]
+    return {
+        "session_id": last["metrics"]["session_id"], "frames": len(frames),
+        "first_ts": first["timestamp"], "last_ts": last["timestamp"],
+        "scenario": last["scenario"], "seed": last["seed"],
+        "flight_controller": last["flight_controller"], "source_revision": last["source_revision"],
+    }
+
+
+class SaveRecordingRequest(BaseModel):
+    run_id: str
+
+
+@app.post("/api/runs/save", status_code=201)
+async def save_recording(req: SaveRecordingRequest):
+    if not sim_mgr.recorded_frames or not sim_mgr.sim or req.run_id != sim_mgr.session_id:
+        raise HTTPException(409, "No telemetry frames are available")
+    frames = list(sim_mgr.recorded_frames)
+    current = sim_mgr.get_current_state_payload()
+    if current["timestamp"] == frames[-1]["timestamp"]:
+        frames[-1] = current
+    else:
+        frames.append(current)
+    meta = recording_info(frames)
+    events = [asdict(event) for event in sim_mgr.sim.log.entries]
+    schedule = [{**event.data, "scheduled_time": event.time} for event in sim_mgr.sim.events]
+    await asyncio.to_thread(write_recording, meta, frames, events, schedule)
+    return meta
+
+
+def write_recording(meta: dict, frames: list[dict], events: list[dict], schedule: list[dict]) -> None:
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    path = RECORDINGS_DIR / f"{meta['session_id']}.json.gz"
+    tmp = path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as out:
+            json.dump({"meta": meta, "frames": frames, "events": events, "schedule": schedule},
+                      out, allow_nan=False)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 @app.get("/api/runs")
-async def list_runs():
+def list_runs():
     runs = []
-    # 1. Live session
-    if sim_mgr.recorded_frames:
-        first_t = sim_mgr.recorded_frames[0]["timestamp"]
-        last_t = sim_mgr.recorded_frames[-1]["timestamp"]
-        runs.append({
-            "session_id": "live_current_run",
-            "frames": len(sim_mgr.recorded_frames),
-            "first_ts": first_t,
-            "last_ts": last_t,
-            "size_kb": round(len(json.dumps(sim_mgr.recorded_frames)) / 1024, 1),
-        })
-
-    # 2. Known disk scenarios in config/scenarios/
-    for filepath in sorted(glob.glob(os.path.join(SCENARIOS_DIR, "*.yaml"))):
-        basename = os.path.splitext(os.path.basename(filepath))[0]
+    for path in sorted(RECORDINGS_DIR.glob("*.json.gz"), key=lambda item: item.stat().st_mtime, reverse=True):
         try:
-            sc = Scenario.load(filepath)
-            runs.append({
-                "session_id": sc.name,
-                "frames": int(sc.duration_seconds / 0.5),
-                "first_ts": 0.0,
-                "last_ts": float(sc.duration_seconds),
-                "size_kb": 128,
-            })
-        except Exception:
-            pass
-
+            with gzip.open(path, "rt", encoding="utf-8") as recording:
+                runs.append(json.load(recording)["meta"])
+        except (OSError, ValueError, KeyError):
+            logger.warning("Skipping unreadable recording %s", path.name)
     return {"runs": runs}
 
 
 @app.get("/api/runs/{session_id}")
-async def get_run_frames(session_id: str, stride: int = 10, max_frames: int = 600):
-    if session_id == "live_current_run":
-        selected = sim_mgr.recorded_frames[::max(1, stride)]
-        return {"session_id": session_id, "frames": selected[:max_frames]}
-
-    # Find matching scenario
-    scenario_to_run = None
-    for filepath in glob.glob(os.path.join(SCENARIOS_DIR, "*.yaml")):
-        try:
-            sc = Scenario.load(filepath)
-            if sc.name == session_id or os.path.splitext(os.path.basename(filepath))[0] == session_id:
-                scenario_to_run = sc
-                break
-        except Exception:
-            continue
-
-    if not scenario_to_run:
-        # Check if baseline matches
-        scenario_to_run = Scenario.load(os.path.join(SCENARIOS_DIR, "baseline.yaml"))
-
-    # Generate sampled frames using pure Simulator
-    temp_sim = Simulator(scenario_to_run)
-    dt = 0.5
-    total_steps = int(scenario_to_run.duration_seconds / dt)
-    frames = []
-
-    for step_idx in range(total_steps):
-        temp_sim.step(dt)
-        if step_idx % max(1, stride) == 0:
-            frame = to_frontend_state(temp_sim, scenario_name=scenario_to_run.name, session_id=session_id)
-            frames.append(frame)
-            if len(frames) >= max_frames:
-                break
-
-    return {"session_id": session_id, "frames": frames}
+def get_run_frames(session_id: str):
+    if not re.fullmatch(r"[0-9a-f]{32}", session_id):
+        raise HTTPException(404, "Recording not found")
+    try:
+        with gzip.open(RECORDINGS_DIR / f"{session_id}.json.gz", "rt", encoding="utf-8") as recording:
+            return json.load(recording)
+    except FileNotFoundError:
+        raise HTTPException(404, "Recording not found")
 
 
 # ==============================================================================
@@ -495,12 +596,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 action = msg.get("action")
                 logger.info(f"WebSocket command received: {action} (data={msg})")
 
-                if action == "PAUSE":
-                    sim_mgr.is_paused = True
-                elif action == "RESUME":
-                    sim_mgr.is_paused = False
-                elif action == "RESET":
-                    sim_mgr.reset()
+                if action in {"PAUSE", "RESUME", "RESET", "STOP"}:
+                    sim_mgr.playback(action)
                 elif action == "SET_FLIGHT":
                     controller = msg.get("controller", "adaptive")
                     sim_mgr.set_flight_controller(controller)

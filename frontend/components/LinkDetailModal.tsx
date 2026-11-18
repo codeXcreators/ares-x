@@ -2,7 +2,7 @@
 
 import React from "react";
 import { LinkMetrics } from "@/types/swarm";
-import { X, Wifi, Radio, ArrowRight, Gauge, Activity } from "lucide-react";
+import { X, Radio, ArrowRight } from "lucide-react";
 
 interface LinkDetailModalProps {
   link: LinkMetrics | null;
@@ -25,6 +25,7 @@ export default function LinkDetailModal({ link, onClose }: LinkDetailModalProps)
           </div>
           <button
             onClick={onClose}
+            aria-label="Close link inspector"
             className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition"
           >
             <X size={16} />
@@ -49,23 +50,20 @@ export default function LinkDetailModal({ link, onClose }: LinkDetailModalProps)
             <div className="text-base font-bold text-emerald-400 mt-0.5">
               {(link.pdr * 100).toFixed(1)}%
             </div>
-            <span className="text-[9px] text-slate-500">Target &gt; 85%</span>
           </div>
 
           <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
-            <span className="text-slate-400 text-[10px]">Round-Trip Latency</span>
+            <span className="text-slate-400 text-[10px]">Modeled Link Latency</span>
             <div className="text-base font-bold text-cyan-300 mt-0.5">
-              {link.latency_ms.toFixed(1)} ms
+              {link.latency_ms == null ? "Unavailable" : `${link.latency_ms.toFixed(1)} ms`}
             </div>
-            <span className="text-[9px] text-slate-500">Propagation + MAC queue</span>
           </div>
 
           <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
-            <span className="text-slate-400 text-[10px]">Signal Strength (RSSI)</span>
+            <span className="text-slate-400 text-[10px]">Estimated Signal Strength</span>
             <div className="text-base font-bold text-amber-300 mt-0.5">
-              {link.rssi_dbm.toFixed(1)} dBm
+              {link.rssi_dbm == null ? "Unavailable" : `${link.rssi_dbm.toFixed(1)} dBm`}
             </div>
-            <span className="text-[9px] text-slate-500">Sensitivity -92 dBm</span>
           </div>
 
           <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
@@ -73,17 +71,16 @@ export default function LinkDetailModal({ link, onClose }: LinkDetailModalProps)
             <div className="text-base font-bold text-slate-200 mt-0.5">
               {link.distance_m.toFixed(1)} m
             </div>
-            <span className="text-[9px] text-slate-500">Max range 650m</span>
           </div>
         </div>
 
         {/* Line of Sight status */}
         <div className="flex items-center justify-between text-xs p-2.5 bg-slate-950 rounded-lg border border-slate-800 text-slate-300">
-          <span>Terrain Propagation Channel:</span>
+          <span>Link status</span>
           <span className={`font-bold px-2 py-0.5 rounded text-[10px] ${
-            link.los ? "bg-emerald-950 text-emerald-400 border border-emerald-800" : "bg-amber-950 text-amber-400 border border-amber-800"
+            link.active ? "bg-emerald-950 text-emerald-400 border border-emerald-800" : "bg-rose-950 text-rose-400 border border-rose-800"
           }`}>
-            {link.los ? "LOS (Free-Space Model)" : "NLOS (Shadow Fading Exp 3.6)"}
+            {link.status ?? (link.active ? "ACTIVE" : "OUTAGE")}
           </span>
         </div>
 

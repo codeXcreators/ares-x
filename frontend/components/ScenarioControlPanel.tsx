@@ -1,240 +1,196 @@
 "use client";
 
-import React, { useState } from "react";
-import { Play, Pause, RotateCcw, ShieldAlert, WifiOff, Siren, Zap } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Activity, Clock3, Crosshair, Pause, Play, RotateCcw, Square, Trash2 } from "lucide-react";
+import { backendRequest } from "@/hooks/useSwarmWebSocket";
+import type { SwarmState } from "@/types/swarm";
 
-interface ScenarioControlProps {
-  isPaused: boolean;
-  isConnected: boolean;
-  mode: "LIVE_WS" | "INTERNAL_SIM";
-  currentScenario?: string;
-  flightController?: "kinematic" | "nominal" | "adaptive" | "oracle";
-  onPause: () => void;
-  onResume: () => void;
-  onReset: () => void;
-  onSelectScenario?: (scenario: string) => void;
-  onSetFlight?: (controller: "kinematic" | "nominal" | "adaptive" | "oracle") => void;
-  onInject: (type: string, target?: string, params?: Record<string, unknown>) => void;
-}
+type ScenarioInfo = { id: string; name: string; uav_count?: number; seed?: number };
+type DisturbanceType = "UAV_FAILURE" | "LINK_OUTAGE" | "LINK_DEGRADATION" | "NEW_PRIORITY_POI" | "DYNAMICS_CHANGE";
+type Disturbance = { type: DisturbanceType; time?: number; uav_id?: string; link?: string[]; duration?: number;
+  packet_loss?: number; delay_ms?: number; poi_id?: string; position?: number[]; priority?: number;
+  alpha?: number; mass?: number; drag_coeff?: number };
+const names: Record<DisturbanceType, string> = {
+  UAV_FAILURE: "UAV failure", LINK_OUTAGE: "Link outage", LINK_DEGRADATION: "Packet loss / delay", NEW_PRIORITY_POI: "Emergency PoI",
+  DYNAMICS_CHANGE: "Flight perturbation",
+};
+const perturbations: Record<string, Partial<Disturbance>> = {
+  thrust: { alpha: 0.75 }, payload: { mass: 1.25 }, combined: { alpha: 0.70, mass: 1.30, drag_coeff: 0.18 },
+};
+const field = "mt-1.5 w-full min-w-0 rounded-md border border-[#31464e] bg-[#101f25] px-2.5 py-2 text-xs text-slate-100";
+const button = "inline-flex items-center justify-center gap-2 rounded-md border border-[#34505a] px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#253940] disabled:opacity-45";
+const label = "block text-[11px] text-slate-400";
 
-export default function ScenarioControlPanel({
-  isPaused,
-  isConnected,
-  mode,
-  currentScenario,
-  flightController = "adaptive",
-  onPause,
-  onResume,
-  onReset,
-  onSelectScenario,
-  onSetFlight,
-  onInject
-}: ScenarioControlProps) {
-  const [selectedUavToCrash, setSelectedUavToCrash] = useState("uav_03");
-  const [selectedUavToDegrade, setSelectedUavToDegrade] = useState("uav_01");
+export default function ScenarioControlPanel({ state, enabled }: { state: SwarmState; enabled: boolean }) {
+  const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
+  const [scenario, setScenario] = useState(state.scenario);
+  const [seed, setSeed] = useState(state.seed?.toString() ?? "");
+  const [type, setType] = useState<DisturbanceType>("LINK_OUTAGE");
+  const [draft, setDraft] = useState<Disturbance[]>([]);
+  const [pending, setPending] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const runId = state.metrics.session_id;
+  const runClosed = state.mission_status === "FINISHED" || state.mission_status === "STOPPED";
+  const uavs = Object.keys(state.uavs);
+  const nodes = ["__gcs__", ...uavs];
 
+  useEffect(() => {
+    if (!enabled) return;
+    const abort = new AbortController();
+    backendRequest<{ scenarios: ScenarioInfo[] }>("/api/scenarios", undefined, abort.signal)
+      .then(data => setScenarios(data.scenarios))
+      .catch(err => { if (!abort.signal.aborted) setError(err.message); });
+    return () => abort.abort();
+  }, [enabled]);
+
+  async function request<T>(path: string, body: unknown, success?: (data: T) => void) {
+    setPending(true);
+    setError("");
+    setFeedback("");
+    try {
+      const data = await backendRequest<T>(path, body);
+      success?.(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Request failed");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function stage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const value = (name: string) => String(fields.get(name) ?? "");
+    const time = value("time") === "" ? undefined : Number(value("time"));
+    let effect: Disturbance = { type, time };
+    if (type === "UAV_FAILURE") {
+      effect = { ...effect, uav_id: value("uav") };
+    } else if (type === "DYNAMICS_CHANGE") {
+      effect = { ...effect, uav_id: value("uav"), ...perturbations[value("perturbation")] };
+    } else if (type === "NEW_PRIORITY_POI") {
+      effect = { ...effect, poi_id: value("id"), position: ["x", "y", "z"].map(axis => Number(value(axis))), priority: Number(value("priority")) };
+    } else {
+      const endpoints = [value("a"), value("b")];
+      if (endpoints[0] === endpoints[1]) {
+        setError("Choose two different link endpoints.");
+        return;
+      }
+      effect = { ...effect, link: endpoints, duration: Number(value("duration")) };
+      if (type === "LINK_DEGRADATION") {
+        effect.packet_loss = Number(value("loss")) / 100;
+        effect.delay_ms = Number(value("delay"));
+      }
+    }
+    setDraft(previous => [...previous, effect]);
+    setError("");
+    setFeedback("");
+  }
+
+  const disabled = !enabled || pending;
   return (
-    <div className="w-full bg-slate-950 rounded-xl border border-slate-800 p-4 flex flex-col gap-3.5">
-      {/* Header & Status Indicator */}
-      <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-        <div className="flex items-center gap-2">
-          <Zap className="text-amber-400" size={17} />
-          <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider font-mono">
-            Mission & Disturbance Control
-          </h4>
-        </div>
-        <div className="flex items-center gap-2">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              isConnected ? "bg-emerald-400 animate-pulse shadow-[0_0_8px_#10b981]" : "bg-amber-400"
-            }`}
-          />
-          <span className="text-[11px] font-mono text-slate-400">
-            {mode === "LIVE_WS" ? (isConnected ? "LIVE BACKEND (10Hz)" : "CONNECTING...") : "INTERNAL SIM ACTIVE"}
-          </span>
-        </div>
+    <section className="rounded-xl border border-[#2b424b] bg-[#101c23] p-4">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-white"><Activity size={16} className="text-teal-300" /> Scenario control</h2>
+        <span className="text-[10px] font-mono uppercase tracking-widest text-teal-300">Simulator</span>
       </div>
-
-      {/* Scenario Selector */}
-      <div className="flex items-center gap-2">
-        <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider whitespace-nowrap">
-          Scenario:
-        </span>
-        <select
-          value={currentScenario || "baseline"}
-          onChange={e => onSelectScenario && onSelectScenario(e.target.value)}
-          className="flex-1 bg-slate-900 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="baseline">Baseline Earthquake (8 UAVs)</option>
-          <option value="emergency">Cascading Emergency (9 UAVs)</option>
-          <option value="failure">Multi-Failure Stress (10 UAVs)</option>
-          <option value="outage">Comms Outage Region (8 UAVs)</option>
-          <option value="wide_gap_multihop">Wide Gap Multi-Hop (20 UAVs)</option>
-        </select>
-      </div>
-
-      {/* Flight Autonomy Controller Selector (Section 4.5) */}
-      <div className="space-y-1.5 pt-1 border-t border-slate-800">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">
-            Flight Controller
-          </span>
-          <span className="text-[9px] font-mono text-cyan-400 font-semibold">
-            {flightController.toUpperCase()}
-          </span>
-        </div>
-        <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
-          {(["kinematic", "nominal", "adaptive", "oracle"] as const).map(modeKey => {
-            const isActive = flightController === modeKey;
-            return (
-              <button
-                key={modeKey}
-                onClick={() => onSetFlight && onSetFlight(modeKey)}
-                className={`py-1 px-1 rounded text-center border font-bold capitalize transition ${
-                  isActive
-                    ? "bg-cyan-950 border-cyan-500 text-cyan-300 shadow-[0_0_8px_rgba(6,182,212,0.3)]"
-                    : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                }`}
-                title={`Switch to ${modeKey} controller mode`}
-              >
-                {modeKey}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-
-      {/* Playback Controls */}
-      <div className="flex items-center gap-2">
-        {isPaused ? (
-          <button
-            onClick={onResume}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold transition shadow-[0_0_10px_rgba(16,185,129,0.3)]"
-          >
-            <Play size={14} /> Resume Sim
-          </button>
-        ) : (
-          <button
-            onClick={onPause}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-xs font-semibold transition border border-slate-700"
-          >
-            <Pause size={14} /> Pause Sim
-          </button>
-        )}
-
-        <button
-          onClick={onReset}
-          className="flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-xs font-semibold transition border border-slate-700"
-          title="Reset Scenario"
-        >
-          <RotateCcw size={14} /> Reset
-        </button>
-      </div>
-
-      {/* Manual Disturbance Injection Section */}
-      <div className="space-y-2">
-        <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">
-          Inject Disturbance (Live Resilience Test)
-        </div>
-
-        {/* Action 1: Crash Specific UAV */}
-        <div className="flex items-center gap-2">
-          <select
-            value={selectedUavToCrash}
-            onChange={e => setSelectedUavToCrash(e.target.value)}
-            className="bg-slate-900 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-red-500"
-          >
-            {Array.from({ length: 10 }, (_, i) => {
-              const uid = `uav_${(i + 1).toString().padStart(2, "0")}`;
-              return (
-                <option key={uid} value={uid}>
-                  {uid.toUpperCase()} {i < 3 ? "(Relay)" : i === 9 ? "(Backup)" : "(Survey)"}
-                </option>
-              );
-            })}
+      <form className="mt-4 grid grid-cols-[minmax(0,1fr)_5rem] gap-2" onSubmit={event => {
+        event.preventDefault();
+        void request("/api/scenarios/select", { scenario, seed: seed === "" ? null : Number(seed) });
+      }}>
+        <label className={label}>Scenario
+          <select className={field} value={scenario} disabled={disabled} onChange={event => {
+            setScenario(event.target.value);
+            setSeed(scenarios.find(item => item.id === event.target.value)?.seed?.toString() ?? "");
+          }}>
+            {!scenarios.some(item => item.id === scenario) && <option>{scenario}</option>}
+            {scenarios.map(item => <option key={item.id} value={item.id}>{item.name.replaceAll("_", " ")}{item.uav_count ? ` · ${item.uav_count} UAVs` : ""}</option>)}
           </select>
-          <button
-            onClick={() => onInject("UAV_FAILURE", selectedUavToCrash, { reason: "Manual motor blowout injected by test operator." })}
-            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-red-950/60 hover:bg-red-900/80 border border-red-700 text-red-300 text-xs font-mono font-bold transition"
-          >
-            <ShieldAlert size={14} /> Inject UAV Crash
-          </button>
-        </div>
-
-        {/* Action 2: Degrade RF Zone */}
-        <button
-          onClick={() =>
-            onInject("PACKET_LOSS", undefined, {
-              center: [1100, 900, 40],
-              radius: 400,
-              loss_rate: 0.65
-            })
-          }
-          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-amber-950/50 hover:bg-amber-900/70 border border-amber-700 text-amber-300 text-xs font-mono font-bold transition"
-        >
-          <WifiOff size={14} /> Inject RF Packet-Loss Zone
+        </label>
+        <label className={label}>Seed<input className={field} type="number" min="0" max="4294967295" value={seed}
+          onChange={event => setSeed(event.target.value)} placeholder="Default" disabled={disabled} /></label>
+        <button className={`${button} col-span-2 border-teal-600/60 bg-teal-900/40 text-teal-100`} disabled={disabled}><Play size={14} /> Start scenario</button>
+      </form>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <button className={button} disabled={disabled || runClosed} onClick={() => void request("/api/sim/playback", { action: state.is_paused ? "RESUME" : "PAUSE" })}>
+          {state.is_paused ? <Play size={13} /> : <Pause size={13} />}{state.is_paused ? "Resume" : "Pause"}
         </button>
-
-        {/* Action 3: Spawn Emergency PoI */}
-        <button
-          onClick={() =>
-            onInject("EMERGENCY_POI", undefined, {
-              id: `POI_SOS_${Math.floor(Math.random() * 900 + 100)}`,
-              name: "Survivor Flash Beacon Detected",
-              position: [1550, 1250, 30],
-              priority: 1.0
-            })
-          }
-          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-purple-950/50 hover:bg-purple-900/70 border border-purple-700 text-purple-300 text-xs font-mono font-bold transition"
-        >
-          <Siren size={14} /> Spawn Critical SOS PoI (P=1.0)
-        </button>
-
-        {/* Action 4: Degrade Vehicle Dynamics (Section 4.5) */}
-        <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-            <span className="uppercase tracking-wider">Degrade Vehicle Dynamics</span>
-            <select
-              value={selectedUavToDegrade}
-              onChange={e => setSelectedUavToDegrade(e.target.value)}
-              className="bg-slate-900 border border-slate-700 text-slate-200 text-[10px] font-mono rounded px-1.5 py-0.5"
-            >
-              <option value="all">ALL UAVs (Fleet)</option>
-              {Array.from({ length: 10 }, (_, i) => {
-                const uid = `uav_${(i + 1).toString().padStart(2, "0")}`;
-                return <option key={uid} value={uid}>{uid.toUpperCase()}</option>;
-              })}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              onClick={() => onInject("DYNAMICS_CHANGE", selectedUavToDegrade, { alpha: 0.75 })}
-              className="py-1.5 px-1.5 rounded bg-amber-950/60 hover:bg-amber-900/80 border border-amber-600 text-amber-300 text-[10px] font-mono font-bold transition text-center"
-              title="Inject -25% thrust loss (alpha=0.75)"
-            >
-              Thrust Loss<br /><span className="text-[8px] font-normal text-amber-400/80">&alpha; = 0.75</span>
-            </button>
-
-            <button
-              onClick={() => onInject("DYNAMICS_CHANGE", selectedUavToDegrade, { mass: 1.25 })}
-              className="py-1.5 px-1.5 rounded bg-blue-950/60 hover:bg-blue-900/80 border border-blue-600 text-blue-300 text-[10px] font-mono font-bold transition text-center"
-              title="Inject extra payload (+25% mass)"
-            >
-              Payload<br /><span className="text-[8px] font-normal text-blue-400/80">mass = 1.25</span>
-            </button>
-
-            <button
-              onClick={() => onInject("DYNAMICS_CHANGE", selectedUavToDegrade, { alpha: 0.70, mass: 1.30, drag_coeff: 0.18 })}
-              className="py-1.5 px-1.5 rounded bg-red-950/60 hover:bg-red-900/80 border border-red-600 text-red-300 text-[10px] font-mono font-bold transition text-center"
-              title="Inject severe perturbation (alpha=0.7, mass=1.3, Cd=0.18)"
-            >
-              Severe<br /><span className="text-[8px] font-normal text-red-400/80">&alpha;=0.7, m=1.3</span>
-            </button>
-          </div>
-        </div>
+        <button className={button} disabled={disabled || runClosed} onClick={() => void request("/api/sim/playback", { action: "STOP" })}><Square size={12} /> Stop</button>
+        <button className={button} disabled={disabled} onClick={() => void request("/api/sim/playback", { action: "RESET" })}><RotateCcw size={12} /> Reset</button>
       </div>
-    </div>
+      <label className={`${label} mt-3`}>Flight controller
+        <select className={field} disabled={disabled} value={state.flight_controller ?? "kinematic"}
+          onChange={event => void request("/api/sim/controller", { controller: event.target.value })}>
+          <option value="kinematic">Kinematic</option><option value="nominal">Nominal</option>
+          <option value="adaptive">Adaptive</option><option value="oracle">Oracle</option>
+        </select>
+      </label>
+      <div className="mt-4 border-t border-[#2b424b] pt-4">
+        <h3 className="flex items-center gap-2 text-xs font-semibold text-white"><Crosshair size={14} className="text-amber-300" /> Disturbance queue</h3>
+        <form onSubmit={stage} className="mt-3">
+          <fieldset disabled={disabled || runClosed} className="grid min-w-0 grid-cols-2 gap-2 disabled:opacity-55">
+            <label className={label}>Disturbance<select className={field} value={type} onChange={event => setType(event.target.value as DisturbanceType)}>
+              {Object.entries(names).map(([id, name]) => <option key={id} value={id}
+                disabled={id === "DYNAMICS_CHANGE" && state.flight_controller === "kinematic"}>{name}</option>)}
+            </select></label>
+            <label className={label}>At mission second<input name="time" className={field} type="number" step="0.1" min="0"
+              max={state.duration_seconds} placeholder="Next tick" /></label>
+            {type === "UAV_FAILURE" || type === "DYNAMICS_CHANGE" ? (
+              <>
+                <label className={`${label} ${type === "UAV_FAILURE" ? "col-span-2" : ""}`}>Vehicle<select name="uav" className={field}>
+                  {type === "DYNAMICS_CHANGE" && <option value="all">All vehicles</option>}
+                  {uavs.map(id => <option key={id}>{id}</option>)}
+                </select></label>
+                {type === "DYNAMICS_CHANGE" && <label className={label}>Perturbation
+                  <select name="perturbation" className={field}><option value="thrust">Thrust loss</option><option value="payload">Payload increase</option><option value="combined">Combined</option></select>
+                </label>}
+              </>
+            ) : type === "NEW_PRIORITY_POI" ? (
+              <>
+                <label className={label}>PoI ID<input name="id" className={field} required pattern="[a-zA-Z0-9_\-]+" maxLength={48} placeholder="emergency_02" /></label>
+                <label className={label}>Priority<input name="priority" className={field} type="number" min="0" max="1" step="0.01" defaultValue="1" required /></label>
+                <div className="col-span-2 grid grid-cols-3 gap-2">
+                  {["x", "y", "z"].map((axis, index) => <label key={axis} className={label}>{axis.toUpperCase()} (m)
+                    <input name={axis} className={field} type="number" min={state.geofence?.min[index]} max={state.geofence?.max[index]}
+                      step="any" defaultValue={index === 2 ? (state.geofence ? (state.geofence.min[2] + state.geofence.max[2]) / 2 : 30) : state.gcs.position[index]} required />
+                  </label>)}
+                </div>
+              </>
+            ) : (
+              <>
+                {["a", "b"].map((name, i) => <label key={name} className={label}>Endpoint {name.toUpperCase()}
+                  <select name={name} className={field} defaultValue={nodes[i]}>
+                    {nodes.map(id => <option value={id} key={id}>{id === "__gcs__" ? "Ground station" : id}</option>)}
+                  </select>
+                </label>)}
+                <label className={`${label} ${type === "LINK_OUTAGE" ? "col-span-2" : ""}`}>Duration (s)<input name="duration" className={field} type="number" min="0.1" max="3600" step="0.1" defaultValue="15" required /></label>
+                {type === "LINK_DEGRADATION" && <>
+                  <label className={label}>Packet loss (%)<input name="loss" className={field} type="number" min="0" max="100" step="1" defaultValue="65" required /></label>
+                  <label className={`${label} col-span-2`}>Added latency (ms)<input name="delay" className={field} type="number" min="0" max="60000" defaultValue="40" required /></label>
+                </>}
+              </>
+            )}
+            <button type="submit" className={`${button} col-span-2`} disabled={draft.length >= 20}>Add to queue</button>
+          </fieldset>
+        </form>
+        {draft.length > 0 && (
+          <ul className="mt-2 max-h-36 space-y-1 overflow-auto" aria-label="Queued disturbances">
+            {draft.map((effect, i) => <li key={i} className="flex items-center justify-between gap-2 rounded bg-[#192a30] px-2 py-1.5 text-xs">
+              <span>{names[effect.type]} · {effect.uav_id ?? effect.link?.join(" ↔ ") ?? effect.poi_id} · {effect.time ?? "next tick"}</span>
+              <button aria-label={`Remove queued disturbance ${i + 1}`} disabled={pending}
+                onClick={() => setDraft(previous => previous.filter((_, index) => index !== i))}><Trash2 size={13} /></button>
+            </li>)}
+          </ul>
+        )}
+        <button className={`${button} mt-2 w-full border-amber-600/60 bg-amber-950/35 text-amber-100`} disabled={disabled || runClosed || !draft.length}
+          onClick={() => void request<{ scheduled: number[] }>("/api/disturbances/inject", { run_id: runId, events: draft }, data => {
+            setDraft([]);
+            setFeedback(`Queued for ${data.scheduled.map(time => `T+${time.toFixed(1)}s`).join(", ")}. Watch the event timeline for execution.`);
+          })}><Clock3 size={14} /> Schedule batch</button>
+      </div>
+      {error && <p role="alert" className="mt-3 text-xs text-rose-300">{error}</p>}
+      {feedback && <p role="status" className="mt-3 text-xs text-teal-200">{feedback}</p>}
+      {!enabled && <p className="mt-3 text-xs text-amber-200">Controls require current simulation telemetry.</p>}
+    </section>
   );
 }

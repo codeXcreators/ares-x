@@ -1,36 +1,72 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ARES-X Stage 2 Ground Control Station
 
-## Getting Started
+Run the simulation backend from the repository root.
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```powershell
+.venv/Scripts/python.exe dashboard/serve.py
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+In a second terminal, start the frontend.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Open [the local dashboard](http://localhost:3000). The app defaults to the
+browser hostname on port 8000. Set `NEXT_PUBLIC_ARES_API` before starting
+Next.js to use a different backend origin.
 
-## Learn More
+`npm run build` uses Next.js’s Webpack build because the Turbopack CSS worker
+exited during production builds on the Windows development host.
 
-To learn more about Next.js, take a look at the following resources:
+## Stage 2 demonstration
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. Open **Scenario & recovery**, select **stage2 compound** and seed **42**, and
+   start the scenario. The seeded YAML schedule combines a link degradation,
+   an outage, a UAV failure and an emergency PoI.
+2. Inspect one of the three UAVs in **Mission map**. Drag to orbit, scroll to
+   zoom, or use **Overhead**. The scene preserves the backend’s local metre
+   coordinate system and geofence. Landscape geometry provides visual context.
+3. Use **Network** to inspect the highlighted route, outage edges, and link
+   metrics. Use the timeline to read the backend’s injection, expiry and
+   recovery events. Recovery durations appear once the backend records a
+   completed recovery.
+4. Use **Save current run**, choose the saved entry, then **Load replay**.
+   Use the scrubber to inspect the recorded fleet and graph. Export a map PNG,
+   a run JSON, or a telemetry CSV/SVG from **Analytics**.
+5. For policy comparisons, run the batch experiment from the repository root
+   and import its `comparison.json` into **Analytics**.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```powershell
+.venv/Scripts/python.exe scripts/run_batch_experiment.py --seeds 42 43 44 --out-dir results/processed/stage2
+```
 
-## Deploy on Vercel
+The benchmark report contains scenario, policy, seed, source Git HEAD, and
+a relative `run_logs/<id>.json` path for each run. The Git HEAD identifies the
+checked-out commit. Local modifications may also affect a run.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## API used by the dashboard
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Route | Contract |
+| --- | --- |
+| `WS /ws` | Simulator snapshot with run ID, seed, mission status, geofence, UAVs, PoIs, edge status, metrics and a recent event window. Paused runs send periodic snapshots. |
+| `GET /api/scenarios` | Scenario IDs, names, default seeds and fleet counts. |
+| `POST /api/scenarios/select` | `{scenario, seed?}` starts a fresh run. |
+| `POST /api/sim/playback` | `{action}` accepts `PAUSE`, `RESUME`, `RESET` and `STOP`. |
+| `POST /api/sim/controller` | `{controller}` accepts `kinematic`, `nominal`, `adaptive` and `oracle` and resets the run. |
+| `POST /api/disturbances/inject` | `{run_id, events}` atomically queues up to 20 simulator disturbances. Omitting an event’s `time` schedules it at the next eligible tick. |
+| `POST /api/runs/save` | `{run_id}` persists the live telemetry buffer, raw event log, and resolved schedule under `results/raw/recordings`. |
+| `GET /api/runs` | Saved recording metadata. |
+| `GET /api/runs/{id}` | Saved frames, event log and resolved schedule. |
+
+Snapshot and event times are simulation seconds. The live stream typically
+advances by 0.2 simulation seconds per tick while the interactive simulator is
+running. Disturbance requests return HTTP 202 on scheduling, HTTP 409 for an
+inactive or changed run, and HTTP 422 for invalid parameters. Execution appears
+in the event timeline after the simulator processes the event.
+
+The dashboard freezes the last received frame during a telemetry interruption.
+Scenario controls require a current simulator connection. The coordinator card
+shows an unavailable state until a backend supplies the coordinator contract.

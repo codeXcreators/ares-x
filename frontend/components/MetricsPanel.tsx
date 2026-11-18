@@ -66,7 +66,7 @@ export default function MetricsPanel({ metrics }: MetricsPanelProps) {
             <ShieldCheck size={12} className="text-emerald-400" /> Separation
           </span>
           <span className="text-lg font-bold font-mono text-emerald-300 mt-1">
-            {metrics.min_separation_m.toFixed(1)}m
+            {metrics.min_separation_m == null ? "—" : `${metrics.min_separation_m.toFixed(1)}m`}
           </span>
           <span className="text-[9px] text-slate-500 mt-0.5">Min inter-UAV margin</span>
         </div>

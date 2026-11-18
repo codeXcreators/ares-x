@@ -7,6 +7,7 @@ const bigShoulders = Big_Shoulders({
   subsets: ["latin"],
   weight: ["800", "900"],
   display: "swap",
+  adjustFontFallback: false,
 });
 
 const instrumentSans = Instrument_Sans({

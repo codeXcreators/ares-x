@@ -38,7 +38,7 @@ pois:
 
 events:
   - time: number
-    type: UAV_FAILURE | LINK_DEGRADATION | NEW_PRIORITY_POI | UAV_RETURN
+    type: UAV_FAILURE | LINK_DEGRADATION | LINK_OUTAGE | NEW_PRIORITY_POI | UAV_RETURN
     # + type-specific fields, see below
 ```
 
@@ -47,7 +47,8 @@ events:
 | type | fields | effect |
 |---|---|---|
 | `UAV_FAILURE` | `uav_id` | sets `health=FAILED`; role/task released next tick by `FaultDetector` |
-| `LINK_DEGRADATION` | `link: [a, b]`, `packet_loss`, `duration` | multiplies that link's PDR by `(1 - packet_loss)` until `time + duration` |
+| `LINK_DEGRADATION` | `link: [a, b]`, optional `packet_loss`, `delay_ms`, `duration` | multiplies modeled PDR by `1 - packet_loss` and adds `delay_ms` to modeled latency |
+| `LINK_OUTAGE` | `link: [a, b]`, optional `duration` | removes an edge from the physical link table until the outage expires |
 | `NEW_PRIORITY_POI` | `poi_id`, `position`, `priority`, optional `required_data`/`deadline`/`risk` | injects a new `PoI` mid-run |
 | `UAV_RETURN` | `uav_id` | forces that UAV to `RETURN_TO_BASE` immediately, as if recalled |
 
@@ -61,10 +62,26 @@ events:
 
 ## Determinism
 
-`scenario.seed` seeds `Simulator.rng` (`ares/sim.py`). The current
-allocator/relay logic is fully deterministic given fixed UAV ordering and
-does not yet consume `rng` for any decision — reproducibility today comes
-from the lack of randomness in the pipeline, not from careful seed
-threading. If a future allocator introduces randomized tie-breaking or a
-learned/stochastic policy, it must draw from `Simulator.rng`, not
-`random`/`numpy.random` directly, or determinism breaks silently.
+Use `time_window: [earliest, latest]` in place of `time` to sample a
+uniformly distributed timestamp in simulation seconds. The simulator resolves
+the schedule at startup using the scenario seed. Events apply on the first
+simulation tick at or after the resolved time.
+
+Use `__gcs__` as the ground-station endpoint. Link disturbance duration
+defaults to 60 seconds and starts at the injection tick. Overlapping
+degradations multiply delivery probabilities and add delays. Any active outage
+suppresses the edge. Each effect expires independently. Expiry is logged even
+if the link stays degraded or remains unreachable due to range or UAV failure.
+
+```bash
+python scripts/run_simulation.py config/scenarios/stage2_compound.yaml --seed 42 --out-dir results/raw/stage2
+```
+
+The metrics JSON stores the scenario ID, seed, and resolved event schedule.
+The event JSON and CSV record actual injection and expiry ticks alongside
+mission and network events. The network model estimates delivery probability
+and latency at each tick.
+
+Set `scenario.repeat_surveys: false` to keep completed PoIs complete when
+using the default simulator allocator. The compound scenario uses this
+setting so later emergency PoIs can be added to a mission with completed work.

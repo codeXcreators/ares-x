@@ -9,8 +9,13 @@
   --color-deep: #b5367a;
   --color-cream: #fcfdbf;
 
+  --color-background: #09090d;
+  --color-foreground: #ece6df;
+
   --font-display: var(--font-big-shoulders), sans-serif;
   --font-body: var(--font-instrument), sans-serif;
+  --font-sans: var(--font-instrument), "Instrument Sans", system-ui, sans-serif;
+  --font-mono: "Geist Mono", "Cascadia Code", Consolas, monospace;
 }
 
 @layer base {
@@ -22,6 +27,8 @@
     --deep: #b5367a;
     --cream: #fcfdbf;
     --rule: rgba(236, 230, 223, 0.16);
+    --background: #09090d;
+    --foreground: #ece6df;
     color-scheme: dark;
   }
 

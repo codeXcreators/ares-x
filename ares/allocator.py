@@ -19,11 +19,16 @@ class GreedyPriorityAllocator(TaskAllocator):
     """Assigns unvisited PoIs to the best available idle/backup UAV, ranked
     by priority first and travel cost second."""
 
+    def __init__(self, repeat_surveys: bool = True):
+        self.repeat_surveys = repeat_surveys
+
     def assign(self, state: SwarmState, base_drain_rate: float, reserve_pct: float, log: EventLog) -> None:
         unvisited = [
             p for p in state.pois.values() if p.status == PoIStatus.UNVISITED
         ]
         if not unvisited:
+            if not self.repeat_surveys:
+                return
             all_done = bool(state.pois) and all(p.status == PoIStatus.COMPLETE for p in state.pois.values())
             if all_done:
                 for p in state.pois.values():

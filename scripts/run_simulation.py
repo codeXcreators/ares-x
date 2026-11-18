@@ -21,9 +21,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("scenario_path")
     parser.add_argument("--out-dir", default="results/raw")
+    parser.add_argument("--seed", type=int, help="override the scenario seed")
     args = parser.parse_args()
 
     scenario = Scenario.load(args.scenario_path)
+    if args.seed is not None:
+        scenario.seed = args.seed
     sim = Simulator(scenario)
     summary = sim.run()
 
@@ -40,7 +43,11 @@ def main() -> None:
         "uav_count": scenario.uav_count,
         "duration_seconds": scenario.duration_seconds,
         "num_pois": len(scenario.pois),
-        "num_events": len(scenario.events),
+        "num_events": len(sim.events),
+        "event_schedule": [
+            {**event.data, "scheduled_time": event.time}
+            for event in sim.events
+        ],
     }
 
     sim.metrics.export(metrics_json, metrics_csv, summary)

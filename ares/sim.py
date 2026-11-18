@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import random
 
-from .scenario import Scenario
+from .scenario import Scenario, ScenarioEvent
 from .state import SwarmState, UAVState, PoI, PoIStatus, Role, Health, dist
 from .network import build_links, compute_connectivity, update_network_state
 from .allocator import GreedyPriorityAllocator
@@ -75,7 +75,9 @@ class Simulator:
             )
         self.log = EventLog()
         self.metrics = MetricsEngine()
-        self.task_allocator = task_allocator or GreedyPriorityAllocator()
+        self.task_allocator = task_allocator or GreedyPriorityAllocator(
+            repeat_surveys=scenario.repeat_surveys
+        )
         self.relay_allocator = relay_allocator or GraphRelayAllocator()
         self.fault_detector = FaultDetector()
         self.recovery_planner = RecoveryPlanner()
@@ -87,6 +89,8 @@ class Simulator:
         self.safety = SafetySupervisor(scenario.geofence_min, scenario.geofence_max,
                                        velocity_aware=velocity_aware_safety)
         self._events_processed = 0
+        self.events = scenario.resolve_events()
+        self._link_disturbances: dict[tuple[str, str], list[dict]] = {}
         self.battery_reserve_violations = 0
 
         self.link_predictor = None
@@ -146,41 +150,48 @@ class Simulator:
 
     # ---- event injection -------------------------------------------------
 
+    def schedule_events(self, events: list[ScenarioEvent]) -> None:
+        pending = self.events[self._events_processed:] + events
+        self.events[self._events_processed:] = sorted(pending, key=lambda event: event.time)
+
     def _process_events(self) -> None:
-        sc = self.scenario
         t = self.state.time
-        while self._events_processed < len(sc.events) and sc.events[self._events_processed].time <= t:
-            ev = sc.events[self._events_processed]
-            self._apply_event(ev)
+        while self._events_processed < len(self.events) and self.events[self._events_processed].time <= t:
+            self._apply_event(self.events[self._events_processed])
             self._events_processed += 1
 
-    def _apply_event(self, ev) -> None:
+    def _apply_event(self, ev: ScenarioEvent) -> None:
         state = self.state
         if ev.type == "UAV_FAILURE":
             uav = state.uavs.get(ev.data["uav_id"])
-            if uav:
+            if uav and uav.alive:
+                old_health = uav.health
                 uav.health = Health.FAILED
                 self.log.emit(
-                    state.time, "UAV_FAILURE_DETECTED", source=uav.id,
-                    trigger="scenario_event", old_state=Health.OK.value,
+                    state.time, "UAV_FAILURE_INJECTED", source=uav.id,
+                    trigger="scenario_event", old_state=old_health.value,
                     new_state=Health.FAILED.value, reason="injected hard failure",
                 )
 
-        elif ev.type == "LINK_DEGRADATION":
+        elif ev.type in ("LINK_DEGRADATION", "LINK_OUTAGE"):
             a, b = ev.data["link"]
-            key = tuple(sorted((a, b)))
-            state.degraded_links[key] = {
-                "packet_loss": ev.data["packet_loss"],
-                "expire_time": state.time + ev.data.get("duration", 60.0),
-            }
-            self.log.emit(
-                state.time, "LINK_DEGRADED", source=f"{a},{b}",
-                trigger="scenario_event", old_state="nominal", new_state="degraded",
-                reason=f"packet_loss={ev.data['packet_loss']}",
+            self.disturb_link(
+                a, b,
+                packet_loss=ev.data.get("packet_loss", 0.0),
+                delay_ms=ev.data.get("delay_ms", 0.0),
+                duration=ev.data.get("duration", 60.0),
+                outage=ev.type == "LINK_OUTAGE",
             )
 
         elif ev.type == "NEW_PRIORITY_POI":
             pid = ev.data["poi_id"]
+            if pid in state.pois:
+                self.log.emit(
+                    state.time, "DISTURBANCE_REJECTED", source=pid,
+                    trigger="scenario_event", old_state=state.pois[pid].status.value,
+                    new_state=state.pois[pid].status.value, reason="PoI ID already exists",
+                )
+                return
             state.pois[pid] = PoI(
                 id=pid,
                 position=list(ev.data["position"]),
@@ -220,11 +231,66 @@ class Simulator:
                     new_state=Role.RETURN_TO_BASE.value, reason="scheduled recall",
                 )
 
+    def disturb_link(
+        self, a: str, b: str, *, packet_loss: float = 0.0, delay_ms: float = 0.0,
+        duration: float = 60.0, outage: bool = False, trigger: str = "scenario_event",
+    ) -> None:
+        if not 0 <= packet_loss <= 1:
+            raise ValueError("packet_loss must be between 0 and 1")
+        if not math.isfinite(delay_ms) or delay_ms < 0:
+            raise ValueError("delay_ms must be finite and nonnegative")
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("duration must be finite and positive")
+
+        key = tuple(sorted((a, b)))
+        effects = self._link_disturbances.setdefault(key, [])
+        previous = self.state.degraded_links.get(key)
+        effects.append({
+            "packet_loss": packet_loss,
+            "delay_ms": delay_ms,
+            "expire_time": self.state.time + duration,
+            "outage": outage,
+        })
+        self._update_link_override(key, effects)
+        self.log.emit(
+            self.state.time, "LINK_OUTAGE" if outage else "LINK_DEGRADED",
+            source=",".join(key), trigger=trigger,
+            old_state=self._link_status(previous),
+            new_state=self._link_status(self.state.degraded_links[key]),
+            reason=f"packet_loss={packet_loss}, delay_ms={delay_ms}, duration={duration}",
+        )
+
+    @staticmethod
+    def _link_status(override: dict | None) -> str:
+        if not override:
+            return "nominal"
+        return "outage" if override["outage"] else "degraded"
+
+    def _update_link_override(self, key: tuple[str, str], effects: list[dict]) -> None:
+        self.state.degraded_links[key] = {
+            "packet_loss": 1.0 - math.prod(1.0 - effect["packet_loss"] for effect in effects),
+            "delay_ms": sum(effect["delay_ms"] for effect in effects),
+            "outage": any(effect["outage"] for effect in effects),
+        }
+
     def _expire_degraded_links(self) -> None:
         t = self.state.time
-        expired = [k for k, v in self.state.degraded_links.items() if v["expire_time"] <= t]
-        for k in expired:
-            del self.state.degraded_links[k]
+        for key, effects in list(self._link_disturbances.items()):
+            remaining = [effect for effect in effects if effect["expire_time"] > t]
+            if len(remaining) == len(effects):
+                continue
+            old_state = self._link_status(self.state.degraded_links[key])
+            if remaining:
+                self._link_disturbances[key] = remaining
+                self._update_link_override(key, remaining)
+            else:
+                del self._link_disturbances[key]
+                del self.state.degraded_links[key]
+            self.log.emit(
+                t, "LINK_DISTURBANCE_EXPIRED", source=",".join(key), trigger="timer",
+                old_state=old_state, new_state=self._link_status(self.state.degraded_links.get(key)),
+                reason=f"{len(effects) - len(remaining)} disturbance effect(s) expired",
+            )
 
     # ---- kinematics / energy ----------------------------------------------
 
@@ -323,8 +389,8 @@ class Simulator:
             dt = sc.dt_seconds
 
         self.safety.begin_tick(self.state)
-        self._process_events()
         self._expire_degraded_links()
+        self._process_events()
         self._move(dt)
         self._update_energy(dt)
 

@@ -1,0 +1,42 @@
+scenario:
+  name: stage2_compound
+  seed: 42
+  duration_seconds: 120
+  dt_seconds: 1
+  repeat_surveys: false
+  geofence:
+    min: [-100, -100, 0]
+    max: [400, 400, 120]
+
+gcs:
+  position: [0, 0, 0]
+
+swarm:
+  count: 3
+  comm_range_m: 100
+
+pois:
+  - id: survey_01
+    position: [70, 60, 30]
+    priority: 0.6
+    deadline: 90
+
+events:
+  - time: 5
+    type: LINK_DEGRADATION
+    link: [__gcs__, uav_01]
+    packet_loss: 0.35
+    delay_ms: 60
+    duration: 35
+  - time_window: [10, 15]
+    type: LINK_OUTAGE
+    link: [__gcs__, uav_01]
+    duration: 10
+  - time: 18
+    type: UAV_FAILURE
+    uav_id: uav_02
+  - time: 20
+    type: NEW_PRIORITY_POI
+    poi_id: emergency_01
+    priority: 1.0
+    position: [50, 30, 30]

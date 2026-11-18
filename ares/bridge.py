@@ -8,6 +8,7 @@ from typing import Optional
 
 from ares.sim import Simulator
 from ares.state import SwarmState, Role, Health, PoIStatus, dist
+from ares.network import GCS_ID
 
 
 def map_role(role: Role) -> str:
@@ -30,9 +31,7 @@ def map_role(role: Role) -> str:
 
 
 def map_network_state(net_state_value: str) -> str:
-    if net_state_value == "DISCONNECTED":
-        return "CRITICAL"
-    if net_state_value in ("HEALTHY", "DEGRADED", "CRITICAL", "RECOVERING"):
+    if net_state_value in ("HEALTHY", "DEGRADED", "CRITICAL", "RECOVERING", "DISCONNECTED"):
         return net_state_value
     return "HEALTHY"
 
@@ -52,7 +51,7 @@ def compute_uav_pdr(uav_id: str, state: SwarmState) -> float:
         if k in state.links:
             pdr_product *= state.links[k].pdr
         else:
-            pdr_product *= 0.8
+            return 0.0
     return max(0.0, min(1.0, pdr_product))
 
 
@@ -93,7 +92,9 @@ def to_frontend_state(
             health_score = 1.0
 
         pdr = compute_uav_pdr(uid, state)
-        path = ["GCS"] + (uav.connectivity_path if uav.connectivity_path else [uid])
+        path = [
+            "GCS_ALPHA" if node == GCS_ID else node for node in uav.connectivity_path
+        ] if uid in state.connected_to_gcs and uav.alive else []
 
         uavs_dict[uid] = {
             "id": uid,
@@ -103,6 +104,7 @@ def to_frontend_state(
             "battery": round(max(0.0, min(100.0, uav.battery)), 1),
             "role": map_role(uav.role),
             "health": health_score,
+            "health_state": uav.health.value,
             "risk": risk,
             "current_task": uav.current_task,
             "path_to_gcs": path,
@@ -119,6 +121,7 @@ def to_frontend_state(
 
     # 3. PoIs dictionary
     pois_dict = {}
+    initial_poi_ids = {spec.id for spec in sc.pois}
     for pid, poi in state.pois.items():
         if poi.status == PoIStatus.COMPLETE:
             status = "COMPLETED"
@@ -133,9 +136,11 @@ def to_frontend_state(
             "name": f"PoI {pid} (P={poi.priority:.1f})",
             "position": pos,
             "priority": round(poi.priority, 2),
-            "survey_duration_s": 15,
             "status": status,
             "assigned_uav": poi.assigned_uav,
+            "deadline": poi.deadline or None,
+            "completed_at": poi.completed_at,
+            "emergency": pid not in initial_poi_ids,
         }
 
     # 4. Links list
@@ -155,14 +160,26 @@ def to_frontend_state(
             "latency_ms": round(lk.latency_ms, 1),
             "los": True,
             "active": True,
+            "status": "DEGRADED" if (a, b) in state.degraded_links else "ACTIVE",
+        })
+
+    for (a, b), effect in state.degraded_links.items():
+        if not effect.get("outage"):
+            continue
+        pos_a = state.gcs_position if a == GCS_ID else state.uavs[a].position
+        pos_b = state.gcs_position if b == GCS_ID else state.uavs[b].position
+        links_list.append({
+            "uav_a": a, "uav_b": b, "distance_m": round(dist(pos_a, pos_b), 1),
+            "rssi_dbm": None, "pdr": 0.0, "latency_ms": None, "los": False,
+            "active": False, "status": "OUTAGE",
         })
 
     # 5. Challenge Metrics
     all_pdrs = [lk.pdr for lk in state.links.values()]
-    mean_pdr = (sum(all_pdrs) / len(all_pdrs) * 100.0) if all_pdrs else 100.0
+    mean_pdr = (sum(all_pdrs) / len(all_pdrs) * 100.0) if all_pdrs else 0.0
 
     all_lats = [lk.latency_ms for lk in state.links.values()]
-    mean_lat = (sum(all_lats) / len(all_lats)) if all_lats else 20.0
+    mean_lat = (sum(all_lats) / len(all_lats)) if all_lats else 0.0
 
     total_pois = len(state.pois)
     completed_pois = sum(1 for p in state.pois.values() if p.status == PoIStatus.COMPLETE)
@@ -204,13 +221,15 @@ def to_frontend_state(
         "priority_weighted_score": round(pri_score * 100.0, 1),
         "mean_pdr": round(mean_pdr, 1),
         "mean_latency_ms": round(mean_lat, 1),
-        "connectivity_availability": round((len(state.connected_to_gcs) / max(1, len(state.alive_uavs()))) * 100.0, 1),
+        "connectivity_availability": round(sim.metrics.available_steps / max(1, len(sim.metrics.samples)) * 100, 1),
+        "connected_fraction_pct": round(len(state.connected_to_gcs) / max(1, len(state.alive_uavs())) * 100, 1),
         "total_downtime_s": round(total_downtime, 1),
         "relay_reallocations": state.relay_reallocations,
         "recoveries_count": recoveries_count,
         "mttr_s": round(mttr, 2),
         "collision_count": state.collisions,
-        "min_separation_m": round(state.min_separation_observed if state.min_separation_observed != float("inf") else 20.0, 1),
+        "min_separation_m": round(state.min_separation_observed, 1)
+        if math.isfinite(state.min_separation_observed) else None,
         "overall_score": round(overall, 1),
 
         "subscores": {
@@ -226,6 +245,9 @@ def to_frontend_state(
     # 6. Events list (most recent 40)
     events_list = []
     category_map = {
+        "UAV_FAILURE_INJECTED": ("FAULT", "warning"),
+        "LINK_OUTAGE": ("COMM_DEGRADE", "danger"),
+        "LINK_DISTURBANCE_EXPIRED": ("COMM_DEGRADE", "info"),
         "UAV_FAILURE_DETECTED": ("FAULT", "danger"),
         "LINK_DEGRADED": ("COMM_DEGRADE", "warning"),
         "PRIORITY_ESCALATED": ("PRIORITY", "warning"),
@@ -239,10 +261,13 @@ def to_frontend_state(
         "DYNAMICS_CHANGE": ("FAULT", "warning"),
     }
 
-    for ev in sim.log.entries[-40:]:
+    for seq, ev in enumerate(sim.log.entries[-80:], start=max(0, len(sim.log.entries) - 80)):
         cat, sev = category_map.get(ev.event_type, ("MISSION", "info"))
         t_val = getattr(ev, "timestamp", getattr(ev, "time", state.time))
         events_list.append({
+            "seq": seq,
+            "event_type": ev.event_type,
+            "source": ev.source,
             "timestamp": round(t_val, 1),
             "category": cat,
             "title": f"{ev.event_type}: {ev.source}",
@@ -251,18 +276,15 @@ def to_frontend_state(
         })
 
 
-    if not events_list:
-        events_list.append({
-            "timestamp": round(state.time, 1),
-            "category": "MISSION",
-            "title": "ARES-X Swarm Online",
-            "description": f"Swarm operational with {len(state.uavs)} UAVs under scenario '{scenario_name}'.",
-            "severity": "info",
-        })
-
     payload = {
         "timestamp": round(state.time, 1),
         "scenario": scenario_name,
+        "mission_name": sc.name,
+        "seed": sc.seed,
+        "duration_seconds": sc.duration_seconds,
+        "mode": "simulation",
+        "flight_controller": sim.flight.controller if sim.flight else "kinematic",
+        "geofence": {"min": sc.geofence_min, "max": sc.geofence_max},
         "global_network_state": map_network_state(state.global_network_state.value),
         "gcs": {
             "id": "GCS_ALPHA",
