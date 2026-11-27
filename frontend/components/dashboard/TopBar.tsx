@@ -4,12 +4,13 @@ import React, { useState, useRef, useEffect } from "react";
 import { Chip, Segmented, Popover } from "@/components/ui";
 import { NETWORK_STATE_MAP, STATUS_COLORS } from "@/lib/status";
 import type { SwarmState, NetworkState } from "@/types/swarm";
-import type { ViewMode, OverlayMode } from "./useDashboardState";
+import type { ViewMode, OverlayMode, IncidentAnalysis } from "./useDashboardState";
 
 interface TopBarProps {
   frame: SwarmState;
   status: "idle" | "connecting" | "live" | "stale";
   replay: boolean;
+  incident?: IncidentAnalysis | null;
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   overlayMode: OverlayMode;
@@ -28,6 +29,7 @@ export function TopBar({
   frame,
   status,
   replay,
+  incident = null,
   viewMode,
   onViewModeChange,
   overlayMode,
@@ -48,7 +50,18 @@ export function TopBar({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [menuOpen]);
 
-  const networkState = (frame.global_network_state ?? "HEALTHY") as NetworkState;
+  let networkState = (frame.global_network_state ?? "HEALTHY") as NetworkState;
+  if (incident?.active) {
+    if (incident.recovered) {
+      networkState = "HEALTHY";
+    } else if (incident.relayed) {
+      networkState = "RECOVERING";
+    } else if (incident.injectedTitle.includes("DEGRADED")) {
+      networkState = "DEGRADED";
+    } else {
+      networkState = "CRITICAL";
+    }
+  }
   const netVisual = NETWORK_STATE_MAP[networkState] ?? NETWORK_STATE_MAP.HEALTHY;
   const missionName = (frame.mission_name ?? frame.scenario).replaceAll("_", " ");
   const executionMode = frame.mode === "hardware" ? "HW" : "SIM";

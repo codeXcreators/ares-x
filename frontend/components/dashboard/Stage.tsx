@@ -114,6 +114,7 @@ export function Stage({
           onSelectLink={onSelectLink}
           history={frames}
           incident={incident}
+          paused={!!overlayMode}
           className="h-full w-full"
         />
       ) : (
@@ -126,18 +127,18 @@ export function Stage({
         />
       )}
 
-      {/* Top-Center Incident / Recovery Beat Stage Overlay */}
+      {/* Top-Center Incident / Recovery Beat Stage Overlay (no box chrome) */}
       {incident?.active && (
-        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center text-center px-4 py-2 rounded-[3px] border border-rule bg-bg/90 backdrop-blur-md shadow-2xl">
+        <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center text-center">
           {!incident.recovered ? (
             <>
               <span className="font-mono text-xs uppercase tracking-widest text-hot font-semibold">
                 LINK LOST · {incident.affectedAsset} failed
               </span>
-              <span className="big text-4xl text-hot leading-none my-0.5">
+              <span className="big text-[88px] md:text-[116px] text-hot leading-[0.84] my-1">
                 {incident.elapsedSeconds.toFixed(1)}s
               </span>
-              <span className="font-mono text-xs text-dim">
+              <span className="font-mono text-xs text-fg/80">
                 {incident.disconnectedCount} UAV{incident.disconnectedCount === 1 ? "" : "s"} without a path to GCS
               </span>
             </>
@@ -146,7 +147,7 @@ export function Stage({
               <span className="font-mono text-xs uppercase tracking-widest text-healthy font-semibold">
                 Mesh restored
               </span>
-              <span className="big text-4xl text-healthy leading-none my-0.5">
+              <span className="big text-[88px] md:text-[116px] text-healthy leading-[0.84] my-1">
                 {(incident.recoveryTimeS ?? 0).toFixed(1)}s
               </span>
               <span className="font-mono text-xs text-fg">

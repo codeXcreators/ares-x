@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useMemo } from "react";
+import React, { useEffect, useRef, useState, useMemo } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { Line2 } from "three/addons/lines/Line2.js";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { LineGeometry } from "three/addons/lines/LineGeometry.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   Compass,
   Radio,
@@ -18,6 +22,16 @@ import { Chip, IconButton } from "@/components/ui";
 import type { Geofence, LinkMetrics, Position, SwarmState, UAVRole } from "@/types/swarm";
 import type { IncidentAnalysis } from "@/components/dashboard/useDashboardState";
 
+export const LOD_CONFIG = {
+  glyphThresholdPx: 48,
+  fullThresholdPx: 72,
+  minHoldMs: 400,
+  crossFadeMs: 150,
+  clusterRadiusPx: 20,
+  clusterFanOutMs: 2000,
+  overlapRejectRatio: 0.6,
+} as const;
+
 type Props = {
   swarmState: SwarmState;
   selectedUavId: string | null;
@@ -27,8 +41,48 @@ type Props = {
   onSelectLink: (link: LinkMetrics) => void;
   history: readonly SwarmState[];
   incident?: IncidentAnalysis | null;
+  paused?: boolean;
   className?: string;
 };
+
+// Module-level shared material & texture caches (zero per-frame allocations)
+const lineBasicCache = new Map<string, THREE.LineBasicMaterial>();
+const lineDashedCache = new Map<string, THREE.LineDashedMaterial>();
+const labelTextureCache = new Map<string, THREE.CanvasTexture>();
+const glyphTextureCache = new Map<string, THREE.CanvasTexture>();
+const uavTemplateCache = new Map<string, { bodyGeo: THREE.BufferGeometry; accentGeo: THREE.BufferGeometry }>();
+
+function getLineMaterial(color: string, opacity: number, dash = 0): THREE.LineBasicMaterial | THREE.LineDashedMaterial {
+  const opKey = opacity.toFixed(2);
+  if (dash > 0) {
+    const key = `${color}/${opKey}/${dash.toFixed(2)}`;
+    let mat = lineDashedCache.get(key);
+    if (!mat) {
+      mat = new THREE.LineDashedMaterial({
+        color,
+        opacity,
+        transparent: opacity < 1,
+        depthWrite: false,
+        dashSize: dash,
+        gapSize: dash * 0.7,
+      });
+      lineDashedCache.set(key, mat);
+    }
+    return mat;
+  }
+  const key = `${color}/${opKey}`;
+  let mat = lineBasicCache.get(key);
+  if (!mat) {
+    mat = new THREE.LineBasicMaterial({
+      color,
+      opacity,
+      transparent: opacity < 1,
+      depthWrite: false,
+    });
+    lineBasicCache.set(key, mat);
+  }
+  return mat;
+}
 
 const edgeKey = (a: string, b: string) => [a, b].sort().join("/");
 
@@ -49,61 +103,144 @@ function dispose(object: THREE.Object3D) {
   });
 }
 
+function createFlatGlyphSprite(
+  kind: "GCS" | UAVRole,
+  color: string,
+  failed: boolean
+) {
+  const key = `${kind}/${color}/${failed}`;
+  let texture = glyphTextureCache.get(key);
+  if (!texture) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.translate(32, 32);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+
+      if (failed || kind === "FAILED") {
+        ctx.strokeStyle = STATUS_COLORS.failed;
+        ctx.lineCap = "round";
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.moveTo(-14, -14);
+        ctx.lineTo(14, 14);
+        ctx.moveTo(14, -14);
+        ctx.lineTo(-14, 14);
+        ctx.stroke();
+      } else if (kind === "GCS") {
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (Math.PI / 3) * i - Math.PI / 2;
+          const x = Math.cos(a) * 18;
+          const y = Math.sin(a) * 18;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = "rgba(9, 9, 13, 0.9)";
+        ctx.fill();
+        ctx.stroke();
+      } else if (kind === "RELAY") {
+        ctx.beginPath();
+        ctx.moveTo(0, -17);
+        ctx.lineTo(17, 0);
+        ctx.lineTo(0, 17);
+        ctx.lineTo(-17, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else if (kind === "BACKUP_RELAY") {
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(16, 0);
+        ctx.lineTo(0, 16);
+        ctx.lineTo(-16, 0);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(9, 9, 13, 0.9)";
+        ctx.fill();
+        ctx.stroke();
+      } else if (kind === "RTB" || kind === "EMERGENCY") {
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(15, 13);
+        ctx.lineTo(-15, 13);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, 13, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    glyphTextureCache.set(key, texture);
+  }
+
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true })
+  );
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
 /**
- * Minimal dark chip label (12px, clean dark background, no bright bulky box)
+ * Minimal dark chip label (12px mono, ~80% opacity, hairline border) with cached CanvasTexture
  */
 function createLabelSprite(text: string, dotColor: string, size: number) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 340;
-  canvas.height = 72;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return new THREE.Object3D();
+  const key = `${text}/${dotColor}`;
+  let texture = labelTextureCache.get(key);
+  if (!texture) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 340;
+    canvas.height = 72;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const fontSize = 26;
+      ctx.font = `600 ${fontSize}px "Geist Mono", monospace`;
+      const textWidth = ctx.measureText(text).width;
+      const paddingX = 20;
+      const pillWidth = Math.min(canvas.width - 8, textWidth + paddingX * 2 + 18);
+      const pillHeight = 44;
+      const startX = (canvas.width - pillWidth) / 2;
+      const startY = (canvas.height - pillHeight) / 2;
 
-  const fontSize = 26;
-  ctx.font = `600 ${fontSize}px "Geist Mono", monospace`;
-  const textWidth = ctx.measureText(text).width;
-  const paddingX = 20;
-  const pillWidth = Math.min(canvas.width - 8, textWidth + paddingX * 2 + 18);
-  const pillHeight = 44;
-  const startX = (canvas.width - pillWidth) / 2;
-  const startY = (canvas.height - pillHeight) / 2;
+      ctx.fillStyle = "rgba(9, 9, 13, 0.80)";
+      ctx.beginPath();
+      ctx.roundRect(startX, startY, pillWidth, pillHeight, 3);
+      ctx.fill();
 
-  // Background #09090d with high opacity
-  ctx.fillStyle = "rgba(9, 9, 13, 0.94)";
-  ctx.beginPath();
-  ctx.roundRect(startX, startY, pillWidth, pillHeight, 3);
-  ctx.fill();
+      ctx.strokeStyle = "rgba(236, 230, 223, 0.18)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-  // Border hairline: rgba(236,230,223,0.22)
-  ctx.strokeStyle = "rgba(236, 230, 223, 0.22)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+      ctx.fillStyle = dotColor;
+      ctx.beginPath();
+      ctx.arc(startX + 16, startY + pillHeight / 2, 5.5, 0, Math.PI * 2);
+      ctx.fill();
 
-  // Status indicator dot
-  ctx.fillStyle = dotColor;
-  ctx.beginPath();
-  ctx.arc(startX + 16, startY + pillHeight / 2, 5.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Label text
-  ctx.fillStyle = "#ece6df";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, startX + 30, startY + pillHeight / 2);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+      ctx.fillStyle = "#ece6df";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, startX + 30, startY + pillHeight / 2);
+    }
+    texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    labelTextureCache.set(key, texture);
+  }
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true })
+  );
   sprite.scale.set(size * 13.0, size * 2.8, 1);
   sprite.renderOrder = 30;
   return sprite;
 }
 
 function line(points: THREE.Vector3[], color: string, opacity: number, dash = 0) {
-  const opts = { color, opacity, transparent: opacity < 1, depthWrite: false };
-  const material = dash
-    ? new THREE.LineDashedMaterial({ ...opts, dashSize: dash, gapSize: dash * 0.7 })
-    : new THREE.LineBasicMaterial(opts);
+  const material = getLineMaterial(color, opacity, dash);
   const result = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material);
   if (dash) result.computeLineDistances();
   return result;
@@ -209,89 +346,100 @@ function createTerrain(span: number, datum: number, station: THREE.Vector3) {
  * - SURVEYOR: circle / quadcopter disc
  * - RTB: triangle
  */
-function createUavMarker(role: UAVRole, color: string, failed: boolean, size: number) {
+const sharedShellMat = new THREE.MeshStandardMaterial({ color: "#22242c", metalness: 0.45, roughness: 0.5 });
+const sharedShellDimMat = new THREE.MeshStandardMaterial({
+  color: "#22242c",
+  metalness: 0.45,
+  roughness: 0.5,
+  transparent: true,
+  opacity: 0.35,
+});
+const sharedAccentMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function getSharedAccentMat(color: string, opacity = 1) {
+  const key = `${color}/${opacity.toFixed(2)}`;
+  let mat = sharedAccentMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: 0.5,
+      transparent: opacity < 1,
+      opacity,
+    });
+    sharedAccentMatCache.set(key, mat);
+  }
+  return mat;
+}
+
+function prepForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIndexed.getAttribute("uv")) nonIndexed.deleteAttribute("uv");
+  if (!nonIndexed.getAttribute("normal")) nonIndexed.computeVertexNormals();
+  return nonIndexed;
+}
+
+function createUavMarker(role: UAVRole, color: string, failed: boolean, size: number, opacity = 1) {
   const craft = new THREE.Group();
-  const markerScale = size * 1.35; // ~2x larger presence than initial
+  const markerScale = size * 1.35;
+  const tplKey = `${role}`;
+  let tpl = uavTemplateCache.get(tplKey);
 
-  const shell = new THREE.MeshStandardMaterial({ color: "#16171d", metalness: 0.5, roughness: 0.5 });
-  const arm = new THREE.MeshStandardMaterial({ color: "#363842", metalness: 0.4, roughness: 0.4 });
-  const accent = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.45 });
-  const disc = new THREE.MeshBasicMaterial({
-    color: "#ece6df",
-    transparent: true,
-    opacity: failed ? 0.06 : 0.25,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-
-  const box = (w: number, h: number, d: number, material: THREE.Material) =>
-    new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
-
-  // Base quadcopter chassis
-  craft.add(box(1.2, 0.35, 1.5, shell));
-  const canopy = box(0.85, 0.2, 0.9, accent);
-  canopy.position.set(0, 0.22, -0.1);
-  craft.add(canopy);
-
-  for (const direction of [-1, 1]) {
-    const spar = box(0.15, 0.13, 3.5, arm);
-    spar.rotation.y = (direction * Math.PI) / 4;
-    craft.add(spar);
-    for (const side of [-1, 1]) {
-      const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.24, 12), accent);
-      motor.position.set(side * 1.2, 0.05, direction * side * 1.2);
-      craft.add(motor);
-      const rotor = new THREE.Mesh(new THREE.CircleGeometry(0.72, 24), disc);
-      rotor.rotation.x = -Math.PI / 2;
-      rotor.position.copy(motor.position).y += 0.15;
-      craft.add(rotor);
+  if (!tpl) {
+    const bodyGeos: THREE.BufferGeometry[] = [];
+    const hull = new THREE.BoxGeometry(1.2, 0.35, 1.5);
+    bodyGeos.push(prepForMerge(hull));
+    for (const direction of [-1, 1]) {
+      const spar = new THREE.BoxGeometry(0.15, 0.13, 3.5);
+      spar.rotateY((direction * Math.PI) / 4);
+      bodyGeos.push(prepForMerge(spar));
+      for (const side of [-1, 1]) {
+        const motor = new THREE.CylinderGeometry(0.26, 0.28, 0.24, 10);
+        motor.translate(side * 1.2, 0.05, direction * side * 1.2);
+        bodyGeos.push(prepForMerge(motor));
+      }
     }
+    const bodyGeo = mergeGeometries(bodyGeos, false);
+
+    const accentGeos: THREE.BufferGeometry[] = [];
+    const canopy = new THREE.BoxGeometry(0.85, 0.2, 0.9);
+    canopy.translate(0, 0.22, -0.1);
+    accentGeos.push(prepForMerge(canopy));
+
+    if (role === "RELAY") {
+      const d = new THREE.OctahedronGeometry(0.75);
+      d.translate(0, 0.85, 0);
+      accentGeos.push(prepForMerge(d));
+    } else if (role === "BACKUP_RELAY") {
+      const r = new THREE.RingGeometry(0.65, 0.85, 4);
+      r.rotateX(-Math.PI / 2);
+      r.translate(0, 0.85, 0);
+      accentGeos.push(prepForMerge(r));
+    } else if (role === "RTB") {
+      const t = new THREE.CircleGeometry(0.8, 3);
+      t.rotateX(-Math.PI / 2);
+      t.translate(0, 0.85, 0);
+      accentGeos.push(prepForMerge(t));
+    } else {
+      const c = new THREE.RingGeometry(0.5, 0.75, 18);
+      c.rotateX(-Math.PI / 2);
+      c.translate(0, 0.85, 0);
+      accentGeos.push(prepForMerge(c));
+    }
+    const accentGeo = mergeGeometries(accentGeos, false);
+    tpl = { bodyGeo, accentGeo };
+    uavTemplateCache.set(tplKey, tpl);
   }
 
-  // Role Shape Glyphs on roof of vehicle
-  if (role === "RELAY") {
-    // Solid Diamond (Octahedron)
-    const diamond = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.75),
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.6 })
-    );
-    diamond.position.y = 0.85;
-    craft.add(diamond);
-  } else if (role === "BACKUP_RELAY") {
-    // Hollow Diamond (Ring rotated 45 deg)
-    const hollowDiamond = new THREE.Mesh(
-      new THREE.RingGeometry(0.65, 0.85, 4),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
-    );
-    hollowDiamond.rotation.x = -Math.PI / 2;
-    hollowDiamond.position.y = 0.85;
-    craft.add(hollowDiamond);
-  } else if (role === "RTB") {
-    // Triangle
-    const triangle = new THREE.Mesh(
-      new THREE.CircleGeometry(0.8, 3),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
-    );
-    triangle.rotation.x = -Math.PI / 2;
-    triangle.position.y = 0.85;
-    craft.add(triangle);
-  } else {
-    // SURVEYOR: Circular beacon halo
-    const circleHalo = new THREE.Mesh(
-      new THREE.RingGeometry(0.5, 0.75, 24),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
-    );
-    circleHalo.rotation.x = -Math.PI / 2;
-    circleHalo.position.y = 0.85;
-    craft.add(circleHalo);
-  }
+  // 2 draw calls total per FULL UAV, sharing merged geometries and cached materials
+  craft.add(new THREE.Mesh(tpl.bodyGeo, opacity < 1 ? sharedShellDimMat : sharedShellMat));
+  craft.add(new THREE.Mesh(tpl.accentGeo, getSharedAccentMat(color, opacity)));
 
   craft.scale.setScalar(markerScale);
   craft.rotation.z = failed ? 0.35 : 0;
   return craft;
 }
 
-export default function TacticalMap3D(props: Props) {
+function TacticalMap3D(props: Props) {
   const {
     swarmState,
     selectedUavId,
@@ -301,8 +449,24 @@ export default function TacticalMap3D(props: Props) {
     onSelectLink,
     history,
     incident = null,
+    paused = false,
     className,
   } = props;
+
+  const [debugFlags] = useState(() => {
+    if (typeof window === "undefined") return { perf: false, lod: false };
+    const sp = new URLSearchParams(window.location.search);
+    return { perf: sp.get("perf") === "1", lod: sp.get("lod") === "1" };
+  });
+  const [perfReadout, setPerfReadout] = useState<{
+    fps: number;
+    avgMs: number;
+    calls: number;
+    geos: number;
+    tex: number;
+    dpr: number;
+  } | null>(null);
+  const [lodReadout, setLodReadout] = useState<{ full: number; glyph: number; details: string[] } | null>(null);
 
   const mount = useRef<HTMLDivElement>(null);
   const rendererActions = useRef<{
@@ -363,8 +527,13 @@ export default function TacticalMap3D(props: Props) {
     if (!node) return;
 
     let renderer: THREE.WebGLRenderer;
+    const baseDpr = Math.min(1.25, window.devicePixelRatio || 1);
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      renderer = new THREE.WebGLRenderer({
+        antialias: (window.devicePixelRatio || 1) <= 1.25,
+        powerPreference: "high-performance",
+      });
+      renderer.setPixelRatio(baseDpr);
       queueMicrotask(() => setUnavailable(false));
     } catch {
       queueMicrotask(() => setUnavailable(true));
@@ -522,10 +691,32 @@ export default function TacticalMap3D(props: Props) {
 
     rendererActions.current = { reset, top, follow };
 
+    const lineResolution = new THREE.Vector2(Math.max(1, node.clientWidth), Math.max(1, node.clientHeight));
+
+    const line2 = (points: THREE.Vector3[], color: string, linewidth: number, opacity: number) => {
+      const positions = points.flatMap((p) => [p.x, p.y, p.z]);
+      const geo = new LineGeometry();
+      geo.setPositions(positions);
+      const mat = new LineMaterial({
+        color,
+        linewidth,
+        transparent: opacity < 1,
+        opacity,
+        depthWrite: false,
+        resolution: lineResolution,
+      });
+      const mesh = new Line2(geo, mat);
+      mesh.computeLineDistances();
+      return mesh;
+    };
+
     const resize = () => {
-      camera.aspect = Math.max(1, node.clientWidth) / Math.max(1, node.clientHeight);
+      const w = Math.max(1, node.clientWidth);
+      const h = Math.max(1, node.clientHeight);
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(node.clientWidth, node.clientHeight);
+      renderer.setSize(w, h);
+      lineResolution.set(w, h);
     };
 
     const observer = new ResizeObserver(resize);
@@ -536,6 +727,57 @@ export default function TacticalMap3D(props: Props) {
     const objects = new Map<string, { group: THREE.Group; signature: string }>();
     const overlays = new THREE.Group();
     scene.add(overlays);
+
+    type LodEntry = {
+      id: string;
+      group: THREE.Group;
+      body: THREE.Group;
+      glyph: THREE.Sprite;
+      isSelected: boolean;
+      isHovered: boolean;
+      isRelay: boolean;
+      isLifeline: boolean;
+      priority: number;
+      role: UAVRole;
+    };
+    type LabelEntry = { id: string; sprite: THREE.Sprite; group: THREE.Group; priority: number };
+    let lodEntries: LodEntry[] = [];
+    let labelEntries: LabelEntry[] = [];
+
+    // Persistent overlay pools (zero per-tick clear/dispose!)
+    type LinkPoolEntry = {
+      line: THREE.Line;
+      under: Line2;
+      core: Line2;
+      x1: THREE.Line;
+      x2: THREE.Line;
+      lastKey: string;
+    };
+    const linkPool = new Map<string, LinkPoolEntry>();
+    const uavOverlayPool = new Map<string, { stem: THREE.Line; trail: THREE.Line; waypoint: THREE.Line }>();
+    const poiOverlayPool = new Map<string, { stem: THREE.Line; fill: THREE.Mesh; outline: THREE.LineLoop }>();
+
+    const updateSeg = (obj: THREE.Line, a: THREE.Vector3, b: THREE.Vector3) => {
+      const attr = obj.geometry.attributes.position as THREE.BufferAttribute;
+      if (
+        Math.abs(attr.getX(0) - a.x) < 0.01 &&
+        Math.abs(attr.getY(0) - a.y) < 0.01 &&
+        Math.abs(attr.getZ(0) - a.z) < 0.01 &&
+        Math.abs(attr.getX(1) - b.x) < 0.01 &&
+        Math.abs(attr.getY(1) - b.y) < 0.01 &&
+        Math.abs(attr.getZ(1) - b.z) < 0.01
+      ) {
+        return;
+      }
+      attr.setXYZ(0, a.x, a.y, a.z);
+      attr.setXYZ(1, b.x, b.y, b.z);
+      attr.needsUpdate = true;
+    };
+
+    const updateLine2Pos = (obj: Line2, a: THREE.Vector3, b: THREE.Vector3) => {
+      obj.geometry.setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+      obj.computeLineDistances();
+    };
 
     // Instanced packet particles
     const maxPackets = 120;
@@ -594,38 +836,66 @@ export default function TacticalMap3D(props: Props) {
       const shown = new Set<string>();
 
       if (fenceGroup) fenceGroup.visible = view.layers.geofence;
+      lodEntries = [];
+      labelEntries = [];
 
-      // 1. GCS station
-      const station = marker("gcs", "", () => {
+      // 1. GCS station (flat hexagon glyph at normal zoom, 3D dish at close zoom)
+      const station = marker("gcs", "gcs-lod", () => {
         const group = new THREE.Group();
+        const body = new THREE.Group();
         const base = new THREE.Mesh(
           new THREE.CylinderGeometry(size * 1.6, size * 1.9, size * 0.35, 6),
           new THREE.MeshStandardMaterial({ color: "#252730", roughness: 0.8 })
         );
-        group.add(base);
+        body.add(base);
         const mast = new THREE.Mesh(
           new THREE.CylinderGeometry(size * 0.09, size * 0.17, size * 2.3, 5),
           new THREE.MeshStandardMaterial({ color: "#8d8892", metalness: 0.4 })
         );
         mast.position.y = size * 1.15;
-        group.add(mast);
+        body.add(mast);
         const dish = new THREE.Mesh(
           new THREE.SphereGeometry(size * 0.7, 18, 12, 0, Math.PI * 2, 0, 1.05),
           new THREE.MeshStandardMaterial({ color: "#ece6df", side: THREE.DoubleSide })
         );
         dish.rotation.z = -0.65;
         dish.position.y = size * 2.1;
-        group.add(dish);
+        body.add(dish);
+        group.add(body);
+
+        const glyph = createFlatGlyphSprite("GCS", STATUS_COLORS.healthy, false);
+        group.add(glyph);
+
         const tag = createLabelSprite("GCS", STATUS_COLORS.healthy, size);
-        tag.position.y = size * 4.0;
+        tag.position.y = size * 3.6;
         group.add(tag);
+
+        group.userData.body = body;
+        group.userData.glyph = glyph;
+        group.userData.tag = tag;
         return group;
       });
       shown.add("gcs");
       station.position.copy(project(state.gcs.position));
+      if (station.userData.body && station.userData.glyph) {
+        lodEntries.push({
+          id: state.gcs.id,
+          group: station,
+          body: station.userData.body,
+          glyph: station.userData.glyph,
+          isSelected: false,
+          isHovered: false,
+          isRelay: false,
+          isLifeline: true,
+          priority: 80,
+          role: "SURVEYOR",
+        });
+      }
+      if (station.userData.tag) {
+        labelEntries.push({ id: state.gcs.id, sprite: station.userData.tag, group: station, priority: 80 });
+      }
 
-      dispose(overlays);
-      overlays.clear();
+      // Note: overlays use persistent pools (no overlays.clear() / dispose(overlays) per tick!)
 
       const selected = selectedUavId ? state.uavs[selectedUavId] : undefined;
       const path = selected?.path_to_gcs ?? [];
@@ -687,11 +957,16 @@ export default function TacticalMap3D(props: Props) {
         }
       }
 
-      // 2. UAV fleet: 2x larger markers with distinct role shapes
+      const _scratchA = new THREE.Vector3();
+      const _scratchB = new THREE.Vector3();
+
+      // 2. UAV fleet: merged 3D body (FULL) + flat glyph sprite (GLYPH), hover handled by visibility only
+      const activeUavOverlayIds = new Set<string>();
       for (const uav of Object.values(state.uavs)) {
         landmarks.set(uav.id, uav.position);
         const key = `uav/${uav.id}`;
         shown.add(key);
+        activeUavOverlayIds.add(uav.id);
 
         const isSelected = uav.id === selectedUavId;
         const isHovered = uav.id === view.hoveredEntity;
@@ -700,10 +975,8 @@ export default function TacticalMap3D(props: Props) {
         const isFailedUav = uav.role === "FAILED";
         const roleVisual = ROLE_STATUS_MAP[uav.role as UAVRole] ?? ROLE_STATUS_MAP.SURVEYOR;
         const color = roleVisual.color;
+        const isLifelineNode = lifelineNodeIds.has(uav.id);
 
-        // Label rule: GCS, lifeline nodes, relays, selected, hovered, and "no path" during incident
-        const shouldShowLabel =
-          isSelected || isHovered || isRelay || lifelineNodeIds.has(uav.id) || (isIncidentActive && isDisconnected);
         const labelText =
           isIncidentActive && isDisconnected
             ? `${uav.id.toUpperCase()} · no path`
@@ -712,108 +985,133 @@ export default function TacticalMap3D(props: Props) {
         const dimOpacity =
           isFailedUav && isRecoveryBeat
             ? 0.35
-            : isFaultActive && !isFailedUav && !isDisconnected && !isSelected
-            ? 0.35
-            : 1.0;
+            : isFaultActive && !isFailedUav && !isDisconnected && !isSelected && !isLifelineNode
+              ? 0.35
+              : 1.0;
 
-        const group = marker(
-          key,
-          `${uav.role}/${isSelected}/${isHovered}/${color}/${shouldShowLabel}/${labelText}/${dimOpacity}`,
-          () => {
-            const figure = new THREE.Group();
-            const craft = createUavMarker(uav.role as UAVRole, color, isFailedUav, size);
-            if (dimOpacity < 1) {
-              craft.traverse((child) => {
-                if ((child as THREE.Mesh).isMesh) {
-                  const mat = ((child as THREE.Mesh).material as THREE.Material).clone();
-                  mat.transparent = true;
-                  mat.opacity = dimOpacity;
-                  (child as THREE.Mesh).material = mat;
-                }
-              });
-            }
-            figure.add(craft);
+        const showAccentRing = isSelected || (isFailedUav && isFaultActive);
 
-            if (shouldShowLabel) {
-              const tag = createLabelSprite(labelText, labelDotColor, size * (isSelected ? 1.08 : 0.85));
-              tag.position.y = size * 2.8;
-              figure.add(tag);
-            }
+        // Hover is NOT in signature: handled by toggling hover ring & label visibility!
+        const group = marker(key, `${uav.role}/${color}/${labelText}/${dimOpacity}`, () => {
+          const figure = new THREE.Group();
+          const body = createUavMarker(uav.role as UAVRole, color, isFailedUav, size, dimOpacity);
+          const glyph = createFlatGlyphSprite(uav.role as UAVRole, color, isFailedUav);
+          (glyph.material as THREE.SpriteMaterial).opacity = dimOpacity;
+          figure.add(body);
+          figure.add(glyph);
 
-            // Orange accent ring on selected vehicle
-            if (isSelected) {
-              const ring = new THREE.Mesh(
-                new THREE.RingGeometry(size * 1.8, size * 2.05, 36),
-                new THREE.MeshBasicMaterial({ color: STATUS_COLORS.hot, side: THREE.DoubleSide })
-              );
-              ring.rotation.x = -Math.PI / 2;
-              figure.add(ring);
-            }
+          const tag = createLabelSprite(labelText, labelDotColor, size);
+          tag.position.y = size * 2.8;
+          figure.add(tag);
 
-            figure.userData.uav = uav.id;
-            return figure;
-          }
-        );
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(size * 1.8, size * 2.05, 36),
+            new THREE.MeshBasicMaterial({ color: STATUS_COLORS.hot, side: THREE.DoubleSide })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.visible = false;
+          figure.add(ring);
+
+          figure.userData.uav = uav.id;
+          figure.userData.body = body;
+          figure.userData.glyph = glyph;
+          figure.userData.tag = tag;
+          figure.userData.ring = ring;
+          return figure;
+        });
+
+        if (group.userData.ring) {
+          group.userData.ring.visible = showAccentRing || isHovered;
+        }
 
         const uavPos = project(uav.position);
         group.position.copy(uavPos);
         const [vx, vy] = uav.velocity;
         if (Math.hypot(vx, vy) > 0.1) group.rotation.y = Math.atan2(-vx, vy);
 
-        // Altitude drop lines
+        if (group.userData.body && group.userData.glyph) {
+          lodEntries.push({
+            id: uav.id,
+            group,
+            body: group.userData.body,
+            glyph: group.userData.glyph,
+            isSelected,
+            isHovered,
+            isRelay,
+            isLifeline: isLifelineNode,
+            priority: isSelected ? 100 : isHovered ? 90 : isFailedUav ? 75 : isDisconnected ? 70 : isLifelineNode ? 60 : isRelay ? 50 : 30,
+            role: uav.role as UAVRole,
+          });
+        }
+        if (group.userData.tag) {
+          const priority = isSelected ? 100 : isHovered ? 90 : isFailedUav ? 75 : isDisconnected ? 70 : isLifelineNode ? 60 : isRelay ? 50 : 20;
+          labelEntries.push({ id: uav.id, sprite: group.userData.tag, group, priority });
+        }
+
+        let uOv = uavOverlayPool.get(uav.id);
+        if (!uOv) {
+          const stem = line([uavPos, uavPos], STATUS_COLORS.fg, 0.22);
+          const waypoint = line([uavPos, uavPos], color, 0.35, size * 0.55);
+          const trail = line([uavPos, uavPos], color, 0.3);
+          overlays.add(stem, waypoint, trail);
+          uOv = { stem, waypoint, trail };
+          uavOverlayPool.set(uav.id, uOv);
+        }
+
         const groundHeight = terrainHeight(uavPos.x / span, uavPos.z / span);
-        overlays.add(
-          line(
-            [uavPos, new THREE.Vector3(uavPos.x, groundHeight, uavPos.z)],
-            "rgba(236,230,223,0.18)",
-            0.35,
-            size * 0.4
-          )
-        );
+        uOv.stem.material = getLineMaterial(STATUS_COLORS.fg, isFaultActive && dimOpacity < 1 ? 0.10 : 0.22);
+        updateSeg(uOv.stem, uavPos, _scratchB.set(uavPos.x, groundHeight, uavPos.z));
 
-        // Soft contact shadow disc
-        const shadowDisc = new THREE.Mesh(
-          new THREE.CircleGeometry(size * 1.4, 18),
-          new THREE.MeshBasicMaterial({
-            color: "#050508",
-            transparent: true,
-            opacity: 0.5,
-            depthWrite: false,
-          })
-        );
-        shadowDisc.rotation.x = -Math.PI / 2;
-        shadowDisc.position.set(uavPos.x, groundHeight + 0.15, uavPos.z);
-        overlays.add(shadowDisc);
-
-        // Waypoints planned ribbon
         if (view.layers.waypoints && uav.role !== "FAILED") {
           const target = project(uav.target_position);
           if (target.distanceToSquared(group.position) > 1) {
-            overlays.add(
-              line([group.position, target], color, isSelected ? 0.95 : 0.35, size * 0.55)
-            );
+            uOv.waypoint.visible = true;
+            uOv.waypoint.material = getLineMaterial(color, isSelected ? 0.95 : 0.35, size * 0.55);
+            updateSeg(uOv.waypoint, group.position, target);
+            uOv.waypoint.computeLineDistances();
+          } else {
+            uOv.waypoint.visible = false;
           }
+        } else {
+          uOv.waypoint.visible = false;
         }
 
-        // Flight trails
         if (view.layers.trails) {
           const samples = history
-            .slice(-140)
+            .slice(-80)
             .flatMap((frame) =>
               frame.timestamp <= state.timestamp && frame.uavs[uav.id]
                 ? [project(frame.uavs[uav.id].position)]
                 : []
             );
           if (samples.length) {
-            overlays.add(line([...samples, group.position], color, isSelected ? 0.9 : 0.3));
+            uOv.trail.visible = true;
+            uOv.trail.material = getLineMaterial(color, isSelected ? 0.9 : 0.3);
+            uOv.trail.geometry.setFromPoints([...samples, group.position]);
+          } else {
+            uOv.trail.visible = false;
           }
+        } else {
+          uOv.trail.visible = false;
         }
       }
 
-      // 3. PoIs & Neutral Survey Coverage Layer
+      for (const [uid, uOv] of uavOverlayPool) {
+        if (!activeUavOverlayIds.has(uid)) {
+          overlays.remove(uOv.stem, uOv.waypoint, uOv.trail);
+          uOv.stem.geometry.dispose();
+          uOv.waypoint.geometry.dispose();
+          uOv.trail.geometry.dispose();
+          uavOverlayPool.delete(uid);
+        }
+      }
+
+      // 3. PoIs & Clean Survey Footprints (pooled)
+      const activePoiIds = new Set<string>();
       for (const poi of Object.values(state.pois)) {
         const key = `poi/${poi.id}`;
         shown.add(key);
+        activePoiIds.add(poi.id);
         const isSelected = poi.id === selectedPoiId;
         const isHovered = poi.id === view.hoveredEntity;
         const isCompleted = poi.status === "COMPLETED";
@@ -824,81 +1122,121 @@ export default function TacticalMap3D(props: Props) {
             ? STATUS_COLORS.outage
             : STATUS_COLORS.relay;
 
-        // PoI label shown only if selected or hovered
         const shouldShowLabel = isSelected || isHovered || poi.emergency;
 
-        const group = marker(key, `${color}/${isSelected}/${shouldShowLabel}`, () => {
+        const group = marker(key, `${color}/${isSelected}`, () => {
           const figure = new THREE.Group();
           const beacon = new THREE.Mesh(
             new THREE.OctahedronGeometry(size * 0.8),
-            new THREE.MeshStandardMaterial({
-              color,
-              emissive: color,
-              emissiveIntensity: 0.45,
-              roughness: 0.3,
-            })
+            getSharedAccentMat(color, 1)
           );
           figure.add(beacon);
 
-          if (isSelected) {
-            const ring = new THREE.Mesh(
-              new THREE.RingGeometry(size * 1.4, size * 1.6, 36),
-              new THREE.MeshBasicMaterial({ color: "#fb8761", side: THREE.DoubleSide })
-            );
-            ring.rotation.x = -Math.PI / 2;
-            figure.add(ring);
-          }
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(size * 1.4, size * 1.6, 36),
+            new THREE.MeshBasicMaterial({ color: STATUS_COLORS.hot, side: THREE.DoubleSide })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.visible = isSelected;
+          figure.add(ring);
 
-          if (shouldShowLabel) {
-            const tag = createLabelSprite(
-              poi.id.toUpperCase() + (isCompleted ? " ✓" : ""),
-              color,
-              size * 0.82
-            );
-            tag.position.y = size * 1.8;
-            figure.add(tag);
-          }
+          const tag = createLabelSprite(
+            poi.id.toUpperCase() + (isCompleted ? " ✓" : ""),
+            color,
+            size * 0.82
+          );
+          tag.position.y = size * 1.8;
+          figure.add(tag);
 
           figure.userData.poi = poi.id;
+          figure.userData.ring = ring;
+          figure.userData.tag = tag;
           return figure;
         });
+
+        if (group.userData.ring) group.userData.ring.visible = isSelected || isHovered;
+        if (group.userData.tag) {
+          if (shouldShowLabel) {
+            labelEntries.push({
+              id: `poi/${poi.id}`,
+              sprite: group.userData.tag,
+              group,
+              priority: isSelected ? 95 : isHovered ? 88 : 65,
+            });
+          } else {
+            group.userData.tag.visible = false;
+          }
+        }
 
         const poiPos = project(poi.position);
         group.position.copy(poiPos);
         const poiGround = terrainHeight(poiPos.x / span, poiPos.z / span);
-        overlays.add(
-          line([poiPos, new THREE.Vector3(poiPos.x, poiGround, poiPos.z)], color, 0.4, size * 0.5)
-        );
 
-        // Coverage Layer: Real data driven footprint tiles draped on terrain
-        if (view.layers.coverage && isCompleted) {
-          const geo = new THREE.CircleGeometry(size * 4.5, 24);
-          const posAttr = geo.attributes.position;
-          for (let vi = 0; vi < posAttr.count; vi++) {
-            const lx = posAttr.getX(vi);
-            const ly = posAttr.getY(vi);
-            const wx = (poiPos.x + lx) / span;
-            const wz = (poiPos.z - ly) / span;
-            const localY = terrainHeight(wx, wz) - poiGround + 0.08;
-            posAttr.setZ(vi, localY);
-          }
-          geo.computeVertexNormals();
-          const footprint = new THREE.Mesh(
-            geo,
+        let pOv = poiOverlayPool.get(poi.id);
+        if (!pOv) {
+          const stem = line([poiPos, poiPos], color, 0.4, size * 0.5);
+          const radius = size * 4.0;
+          const fill = new THREE.Mesh(
+            new THREE.CircleGeometry(radius, 32),
             new THREE.MeshBasicMaterial({
-              color: "#ece6df",
+              color: STATUS_COLORS.fg,
               transparent: true,
-              opacity: 0.18,
+              opacity: 0.1,
               depthWrite: false,
+              polygonOffset: true,
+              polygonOffsetFactor: -2,
+              polygonOffsetUnits: -2,
             })
           );
-          footprint.rotation.x = -Math.PI / 2;
-          footprint.position.set(poiPos.x, poiGround, poiPos.z);
-          overlays.add(footprint);
+          fill.rotation.x = -Math.PI / 2;
+
+          const ringPts: THREE.Vector3[] = [];
+          for (let ri = 0; ri < 32; ri++) {
+            const ang = (ri / 32) * Math.PI * 2;
+            ringPts.push(new THREE.Vector3(Math.cos(ang) * radius, 0, Math.sin(ang) * radius));
+          }
+          const outline = new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(ringPts),
+            getLineMaterial(STATUS_COLORS.fg, 0.42)
+          );
+          overlays.add(stem, fill, outline);
+          pOv = { stem, fill, outline };
+          poiOverlayPool.set(poi.id, pOv);
+        }
+
+        updateSeg(pOv.stem, poiPos, _scratchB.set(poiPos.x, poiGround, poiPos.z));
+        pOv.stem.material = getLineMaterial(color, 0.4, size * 0.5);
+
+        if (view.layers.coverage) {
+          pOv.fill.visible = true;
+          pOv.outline.visible = true;
+          pOv.fill.position.set(poiPos.x, poiGround + 0.28, poiPos.z);
+          pOv.outline.position.set(poiPos.x, poiGround + 0.30, poiPos.z);
+          const fMat = pOv.fill.material as THREE.MeshBasicMaterial;
+          fMat.color.set(isCompleted ? STATUS_COLORS.fg : STATUS_COLORS.dim);
+          fMat.opacity = isCompleted ? 0.10 : 0.03;
+          pOv.outline.material = getLineMaterial(
+            isCompleted ? STATUS_COLORS.fg : STATUS_COLORS.dim,
+            isCompleted ? 0.42 : 0.15
+          );
+        } else {
+          pOv.fill.visible = false;
+          pOv.outline.visible = false;
         }
       }
 
-      // Cleanup defunct objects
+      for (const [pid, pOv] of poiOverlayPool) {
+        if (!activePoiIds.has(pid)) {
+          overlays.remove(pOv.stem, pOv.fill, pOv.outline);
+          pOv.stem.geometry.dispose();
+          pOv.fill.geometry.dispose();
+          (pOv.fill.material as THREE.Material).dispose();
+          pOv.outline.geometry.dispose();
+          poiOverlayPool.delete(pid);
+        }
+      }
+
+      // Cleanup defunct entity markers
       for (const [key, entry] of objects) {
         if (shown.has(key)) continue;
         scene.remove(entry.group);
@@ -906,13 +1244,12 @@ export default function TacticalMap3D(props: Props) {
         objects.delete(key);
       }
 
-      // 4. Mesh Links & Primary Lifeline
+      // 4. Mesh Links & Primary Lifeline (Persistent Link Pool — zero per-tick rebuilds)
+      const activeLinkKeys = new Set<string>();
       if (view.layers.links) {
         let packetIdx = 0;
         const dummy = new THREE.Object3D();
-        const prefersReducedMotion =
-          typeof window !== "undefined" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const nowPerf = performance.now();
 
         for (const lk of state.links) {
           const a = root(lk.uav_a);
@@ -924,28 +1261,24 @@ export default function TacticalMap3D(props: Props) {
           const pA = project(posA);
           const pB = project(posB);
           const edgeId = edgeKey(a, b);
+          activeLinkKeys.add(edgeId);
 
           const isSelectedPath = highlightedEdges.has(edgeId);
           const isLifeline = !selectedUavId && lifelineEdges.has(edgeId);
-
           const isOutage = !lk.active || lk.pdr === 0;
           const isDegraded = !isOutage && lk.pdr < 75;
 
-          // Link styling:
-          // - Selected UAV's route: accent color (#fb8761) and bright
-          // - Default Lifeline: luminous relay token color (#fcfdbf)
-          // - All other links: ~30% opacity
           let linkColor: string = STATUS_COLORS.healthy;
-          let linkOpacity = isFaultActive ? 0.14 : 0.30;
+          let linkOpacity = isFaultActive ? 0.14 : 0.26;
 
           if (isSelectedPath) {
-            linkColor = STATUS_COLORS.hot; // Accent color replaces lifeline on selection
+            linkColor = STATUS_COLORS.hot;
             linkOpacity = 1.0;
           } else if (isLifeline) {
             const hopIdx = lifelineEdgeOrder.get(edgeId) ?? 0;
             const totalHops = Math.max(1, lifelineEdgeOrder.size);
             const hopVisible = !isRecoveryBeat || hopIdx / totalHops <= recoveryDrawProgress;
-            linkColor = STATUS_COLORS.relay; // Luminous relay token line
+            linkColor = STATUS_COLORS.relay;
             linkOpacity = hopVisible ? 0.95 : 0.08;
           } else if (isOutage) {
             linkColor = STATUS_COLORS.outage;
@@ -955,84 +1288,102 @@ export default function TacticalMap3D(props: Props) {
             linkOpacity = 0.55;
           }
 
-          const dash = isDegraded ? size * 0.75 : 0;
-          const edge = line([pA, pB], linkColor, linkOpacity, dash);
-          edge.userData.link = lk;
-          overlays.add(edge);
+          let lPool = linkPool.get(edgeId);
+          if (!lPool) {
+            const baseLine = line([pA, pB], linkColor, linkOpacity);
+            const under = line2([pA, pB], linkColor, 9, 0.25);
+            const core = line2([pA, pB], linkColor, 2.5, linkOpacity);
+            const x1 = line([pA, pB], STATUS_COLORS.outage, 0.9);
+            const x2 = line([pA, pB], STATUS_COLORS.outage, 0.9);
+            overlays.add(baseLine, under, core, x1, x2);
+            lPool = { line: baseLine, under, core, x1, x2, lastKey: "" };
+            linkPool.set(edgeId, lPool);
+          }
 
-          // Soft wide under-stroke at ~25% opacity for Lifeline or Selected route (not CSS glow)
-          if ((isLifeline && linkOpacity > 0.5) || isSelectedPath) {
-            const dir = new THREE.Vector3().subVectors(pB, pA);
-            const len = dir.length();
-            if (len > 0.01) {
-              const underStroke = new THREE.Mesh(
-                new THREE.CylinderGeometry(size * 0.42, size * 0.42, len, 8, 1, true),
-                new THREE.MeshBasicMaterial({
-                  color: linkColor,
-                  transparent: true,
-                  opacity: 0.25,
-                  depthWrite: false,
-                  side: THREE.DoubleSide,
-                })
-              );
-              underStroke.position.copy(pA).addScaledVector(dir, 0.5);
-              underStroke.quaternion.setFromUnitVectors(
-                new THREE.Vector3(0, 1, 0),
-                dir.clone().normalize()
-              );
-              overlays.add(underStroke);
+          const isHeroRoute = (isLifeline && linkOpacity > 0.5) || isSelectedPath;
+          const stateSig = `${isHeroRoute}/${linkColor}/${linkOpacity.toFixed(2)}/${isDegraded}`;
+
+          if (isHeroRoute) {
+            lPool.line.visible = false;
+            lPool.under.visible = true;
+            lPool.core.visible = true;
+            lPool.core.userData.link = lk;
+            updateLine2Pos(lPool.under, pA, pB);
+            updateLine2Pos(lPool.core, pA, pB);
+            if (lPool.lastKey !== stateSig) {
+              lPool.under.material.color.set(linkColor);
+              lPool.core.material.color.set(linkColor);
+              lPool.core.material.opacity = linkOpacity;
+            }
+          } else {
+            lPool.under.visible = false;
+            lPool.core.visible = false;
+            lPool.line.visible = true;
+            lPool.line.userData.link = lk;
+            updateSeg(lPool.line, pA, pB);
+            const dash = isDegraded ? size * 0.75 : 0;
+            if (lPool.lastKey !== stateSig) {
+              lPool.line.material = getLineMaterial(linkColor, linkOpacity, dash);
+              if (dash) lPool.line.computeLineDistances();
             }
           }
+          lPool.lastKey = stateSig;
 
-          // Outage midpoint 'X' marker
           if (isOutage) {
-            const mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
+            lPool.x1.visible = true;
+            lPool.x2.visible = true;
+            const mx = (pA.x + pB.x) * 0.5;
+            const my = (pA.y + pB.y) * 0.5;
+            const mz = (pA.z + pB.z) * 0.5;
             const xSize = size * 0.7;
-            const x1 = line(
-              [
-                new THREE.Vector3(mid.x - xSize, mid.y - xSize, mid.z),
-                new THREE.Vector3(mid.x + xSize, mid.y + xSize, mid.z),
-              ],
-              STATUS_COLORS.outage,
-              0.9
-            );
-            const x2 = line(
-              [
-                new THREE.Vector3(mid.x - xSize, mid.y + xSize, mid.z),
-                new THREE.Vector3(mid.x + xSize, mid.y - xSize, mid.z),
-              ],
-              STATUS_COLORS.outage,
-              0.9
-            );
-            overlays.add(x1);
-            overlays.add(x2);
-          } else if (!prefersReducedMotion && packetIdx < maxPackets) {
-            // Traffic packets
-            const speedFactor = Math.max(0.2, lk.pdr / 100);
-            const tOffset = ((performance.now() * 0.001 * speedFactor) % 1.0);
-            const packetPos = new THREE.Vector3().lerpVectors(pA, pB, tOffset);
-            dummy.position.copy(packetPos);
-            dummy.scale.setScalar(isSelectedPath || isLifeline ? 1.6 : 1.0);
-            dummy.updateMatrix();
-            packetMesh.setMatrixAt(packetIdx++, dummy.matrix);
+            updateSeg(lPool.x1, _scratchA.set(mx - xSize, my - xSize, mz), _scratchB.set(mx + xSize, my + xSize, mz));
+            updateSeg(lPool.x2, _scratchA.set(mx - xSize, my + xSize, mz), _scratchB.set(mx + xSize, my - xSize, mz));
+          } else {
+            lPool.x1.visible = false;
+            lPool.x2.visible = false;
+            if (isHeroRoute && packetIdx < maxPackets) {
+              const speedFactor = Math.max(0.2, lk.pdr / 100);
+              const tOffset = prefersReducedMotion ? 0.5 : (nowPerf * 0.001 * speedFactor) % 1.0;
+              dummy.position.lerpVectors(pA, pB, tOffset);
+              dummy.scale.setScalar(1.5);
+              dummy.updateMatrix();
+              packetMesh.setMatrixAt(packetIdx++, dummy.matrix);
+            }
           }
         }
-
-        // Hide unused packets
-        for (let i = packetIdx; i < maxPackets; i++) {
-          dummy.position.set(0, -9999, 0);
-          dummy.updateMatrix();
-          packetMesh.setMatrixAt(i, dummy.matrix);
-        }
+        packetMesh.count = packetIdx;
         packetMesh.instanceMatrix.needsUpdate = true;
       } else {
         packetMesh.count = 0;
+      }
+
+      for (const [eid, lPool] of linkPool) {
+        if (!activeLinkKeys.has(eid) || !view.layers.links) {
+          if (!activeLinkKeys.has(eid)) {
+            overlays.remove(lPool.line, lPool.under, lPool.core, lPool.x1, lPool.x2);
+            lPool.line.geometry.dispose();
+            lPool.under.geometry.dispose();
+            lPool.under.material.dispose();
+            lPool.core.geometry.dispose();
+            lPool.core.material.dispose();
+            lPool.x1.geometry.dispose();
+            lPool.x2.geometry.dispose();
+            linkPool.delete(eid);
+          } else {
+            lPool.line.visible = false;
+            lPool.under.visible = false;
+            lPool.core.visible = false;
+            lPool.x1.visible = false;
+            lPool.x2.visible = false;
+          }
+        }
       }
     }
 
     const ray = new THREE.Raycaster();
     ray.params.Line = { threshold: size * 0.75 };
     let down = new THREE.Vector2();
+    let fanOutUntil = 0;
 
     const pointerDown = (event: PointerEvent) => {
       down = new THREE.Vector2(event.clientX, event.clientY);
@@ -1089,7 +1440,12 @@ export default function TacticalMap3D(props: Props) {
 
       while (object) {
         if (object.userData.uav) {
-          callbacks.onSelectUav(object.userData.uav);
+          const clickedId = object.userData.uav as string;
+          if (callbacks.selectedUavId === clickedId) {
+            fanOutUntil = performance.now() + LOD_CONFIG.clusterFanOutMs;
+          } else {
+            callbacks.onSelectUav(clickedId);
+          }
           return;
         }
         if (object.userData.poi) {
@@ -1100,7 +1456,7 @@ export default function TacticalMap3D(props: Props) {
       }
 
       const edge = ray.intersectObjects(
-        overlays.children.filter((obj) => obj.userData.link),
+        overlays.children.filter((obj) => obj.userData.link && obj.visible),
         false
       )[0];
       if (edge) {
@@ -1116,52 +1472,220 @@ export default function TacticalMap3D(props: Props) {
     renderer.domElement.addEventListener("pointermove", pointerMove);
     renderer.domElement.addEventListener("pointerup", pointerUp);
 
+    // On-demand + paused + adaptive DPR state
     let previous: typeof current.current | null = null;
+    let isIntersecting = true;
+    let needsRender = true;
+    let currentDpr = baseDpr;
+    let fastSince = 0;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        isIntersecting = entries[0]?.isIntersecting ?? true;
+        if (isIntersecting) needsRender = true;
+      },
+      { threshold: 0.05 }
+    );
+    io.observe(node);
+
+    const onControlsChange = () => {
+      needsRender = true;
+    };
+    controls.addEventListener("change", onControlsChange);
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) needsRender = true;
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    // Per-UAV Screen-Space LOD state + reused scratchpad vectors (zero allocations in loop)
+    const lodStateMap = new Map<string, { mode: "FULL" | "GLYPH"; lastSwitchMs: number; fade: number }>();
+    const screenPts = new Map<string, { x: number; y: number }>();
+    const _projVec = new THREE.Vector3();
+    const _worldAnchor = new THREE.Vector3();
+    const placedBoxes: Array<{ l: number; r: number; t: number; b: number }> = [];
+    let lastDebugUpdateMs = 0;
+    let lastLoopMs = performance.now();
 
     renderer.setAnimationLoop(() => {
       const now = performance.now();
+      const dtLoop = Math.min(100, Math.max(1, now - lastLoopMs));
+      lastLoopMs = now;
       const view = current.current;
 
-      if (previous !== view) {
-        update(view);
-        previous = view;
+      if (document.hidden || !isIntersecting || view.props.paused) {
+        return;
       }
 
-      // Idle slow auto-orbit after 10s without input
-      const isIdle = now - lastInteractionTime > 10000;
-      if (isIdle && !cameraEasingTarget && !(controls as unknown as { state?: number }).state) {
+      const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const stateChanged = previous !== view;
+      if (stateChanged) {
+        update(view);
+        previous = view;
+        needsRender = true;
+      }
+
+      // Stop auto-orbit after 60s of idle
+      const idleMs = now - lastInteractionTime;
+      const canOrbit = idleMs > 10000 && idleMs < 60000;
+      if (canOrbit && !cameraEasingTarget && !(controls as unknown as { state?: number }).state && !prefersReducedMotion) {
         controls.autoRotate = true;
         controls.autoRotateSpeed = 0.4;
+        needsRender = true;
       } else {
         controls.autoRotate = false;
       }
 
-      // Camera easing toward affected asset on failure
       if (cameraEasingTarget) {
         controls.target.lerp(cameraEasingTarget, 0.05);
+        needsRender = true;
         if (controls.target.distanceTo(cameraEasingTarget) < 1.0) {
           cameraEasingTarget = null;
         }
       }
 
-      // Expanding shockwave ring animation
       if (shockwaveActive) {
         shockwaveTime += 0.035;
         const currentRadius = size * (0.8 + shockwaveTime * 12);
         shockwaveRing.position.copy(shockwavePos);
         shockwaveRing.scale.set(currentRadius, currentRadius, 1);
-        (shockwaveRing.material as THREE.MeshBasicMaterial).opacity = Math.max(
-          0,
-          1.0 - shockwaveTime * 1.5
-        );
+        (shockwaveRing.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1.0 - shockwaveTime * 1.5);
+        needsRender = true;
         if (shockwaveTime > 1.0) {
           shockwaveActive = false;
           (shockwaveRing.material as THREE.MeshBasicMaterial).opacity = 0;
         }
       }
 
+      // Keep animating when lifeline packets are flowing
+      if (!prefersReducedMotion && view.props.swarmState.links.length > 0 && view.layers.links) {
+        needsRender = true;
+      }
+
+      if (!needsRender) return;
+      needsRender = false;
+
+      // 1. Project all markers to screen pixels (reused vectors, zero allocations)
+      const vw = Math.max(1, node.clientWidth);
+      const vh = Math.max(1, node.clientHeight);
+      screenPts.clear();
+      for (const entry of lodEntries) {
+        _projVec.copy(entry.group.position).project(camera);
+        if (_projVec.z <= 1) {
+          screenPts.set(entry.id, {
+            x: (_projVec.x * 0.5 + 0.5) * vw,
+            y: (-_projVec.y * 0.5 + 0.5) * vh,
+          });
+        }
+      }
+
+      // 2. Always render original 3D drone & GCS bodies (no flat glyph swap)
+      const fullCount = lodEntries.filter((e) => e.id !== view.props.swarmState.gcs.id).length;
+      const glyphCount = 0;
+      const lodDebugLines: string[] = [];
+      for (const entry of lodEntries) {
+        entry.body.visible = true;
+        entry.glyph.visible = false;
+      }
+
+      // 3. Constant screen-size labels + 2D screen-space overlap declutter
+      placedBoxes.length = 0;
+      const sortedLabels = [...labelEntries].sort((a, b) => b.priority - a.priority);
+      for (const item of sortedLabels) {
+        const entryMeta = lodEntries.find((e) => e.id === item.id);
+        if (entryMeta) {
+          const showLabel = entryMeta.isSelected || entryMeta.isHovered || entryMeta.isLifeline || entryMeta.isRelay;
+          if (!showLabel && item.id !== view.props.swarmState.gcs.id) {
+            item.sprite.visible = false;
+            continue;
+          }
+        }
+
+        _worldAnchor.copy(item.group.position).add(item.sprite.position);
+        const dist = camera.position.distanceTo(_worldAnchor);
+        const hWorld = dist * 0.019;
+        item.sprite.scale.set(hWorld * (340 / 72), hWorld, 1);
+
+        _projVec.copy(_worldAnchor).project(camera);
+        if (_projVec.z > 1) {
+          item.sprite.visible = false;
+          continue;
+        }
+        const sx = (_projVec.x * 0.5 + 0.5) * vw;
+        const sy = (-_projVec.y * 0.5 + 0.5) * vh;
+        const halfW = 54;
+        const halfH = 14;
+        const box = { l: sx - halfW, r: sx + halfW, t: sy - halfH, b: sy + halfH };
+        const overlaps = placedBoxes.some(
+          (p) => !(box.r < p.l || box.l > p.r || box.b < p.t || box.t > p.b)
+        );
+        if (overlaps) {
+          item.sprite.visible = false;
+        } else {
+          item.sprite.visible = true;
+          placedBoxes.push(box);
+        }
+      }
+
       controls.update();
+      const t0 = performance.now();
       renderer.render(scene, camera);
+      const dtFrame = performance.now() - t0;
+
+      const w = window as unknown as {
+        __aresPerf?: {
+          frameTimes: number[];
+          avgMs: number;
+          calls: number;
+          geometries: number;
+          textures: number;
+        };
+      };
+      if (!w.__aresPerf) {
+        w.__aresPerf = { frameTimes: [], avgMs: 0, calls: 0, geometries: 0, textures: 0 };
+      }
+      w.__aresPerf.frameTimes.push(dtFrame);
+      if (w.__aresPerf.frameTimes.length > 30) w.__aresPerf.frameTimes.shift();
+      const avgMs = w.__aresPerf.frameTimes.reduce((s, v) => s + v, 0) / w.__aresPerf.frameTimes.length;
+      w.__aresPerf.avgMs = avgMs;
+      w.__aresPerf.calls = renderer.info.render.calls;
+      w.__aresPerf.geometries = renderer.info.memory.geometries;
+      w.__aresPerf.textures = renderer.info.memory.textures;
+
+      // Adaptive resolution
+      if (w.__aresPerf.frameTimes.length >= 30) {
+        if (avgMs > 20 && currentDpr > 1.0) {
+          currentDpr = Math.max(1.0, currentDpr - 0.125);
+          renderer.setPixelRatio(currentDpr);
+          fastSince = 0;
+        } else if (avgMs < 12 && currentDpr < baseDpr) {
+          if (!fastSince) fastSince = now;
+          if (now - fastSince > 2000) {
+            currentDpr = Math.min(baseDpr, currentDpr + 0.125);
+            renderer.setPixelRatio(currentDpr);
+            fastSince = now;
+          }
+        } else {
+          fastSince = 0;
+        }
+      }
+
+      if ((debugFlags.perf || debugFlags.lod) && now - lastDebugUpdateMs > 250) {
+        lastDebugUpdateMs = now;
+        if (debugFlags.perf) {
+          setPerfReadout({
+            fps: Math.round(1000 / Math.max(1, dtLoop)),
+            avgMs: Number(avgMs.toFixed(2)),
+            calls: renderer.info.render.calls,
+            geos: renderer.info.memory.geometries,
+            tex: renderer.info.memory.textures,
+            dpr: Number(currentDpr.toFixed(2)),
+          });
+        }
+        if (debugFlags.lod) {
+          setLodReadout({ full: fullCount, glyph: glyphCount, details: lodDebugLines.slice(0, 5) });
+        }
+      }
     });
 
     return () => {
@@ -1170,6 +1694,9 @@ export default function TacticalMap3D(props: Props) {
       renderer.domElement.removeEventListener("pointerdown", pointerDown);
       renderer.domElement.removeEventListener("pointermove", pointerMove);
       renderer.domElement.removeEventListener("pointerup", pointerUp);
+      controls.removeEventListener("change", onControlsChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      io.disconnect();
       rendererActions.current = null;
       renderer.setAnimationLoop(null);
       observer.disconnect();
@@ -1334,6 +1861,38 @@ export default function TacticalMap3D(props: Props) {
           </div>
         </div>
       )}
+
+      {/* ?perf=1 & ?lod=1 Debug HUDs */}
+      {(perfReadout || lodReadout) && (
+        <div className="absolute top-12 left-3 z-20 rounded-[2px] border border-rule bg-bg/90 px-2.5 py-1.5 text-xs font-mono text-fg space-y-1 pointer-events-none">
+          {perfReadout && (
+            <div>
+              {perfReadout.fps} FPS · {perfReadout.avgMs}ms · {perfReadout.calls} calls · {perfReadout.geos} geos · {perfReadout.tex} tex · DPR {perfReadout.dpr}
+            </div>
+          )}
+          {lodReadout && (
+            <div className="text-dim">
+              LOD: {lodReadout.full} FULL / {lodReadout.glyph} GLYPH
+              {lodReadout.details.length > 0 && (
+                <div className="mt-0.5">{lodReadout.details.join(" | ")}</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
+
+export default React.memo(TacticalMap3D, (prev, next) => {
+  return (
+    prev.swarmState === next.swarmState &&
+    prev.selectedUavId === next.selectedUavId &&
+    prev.selectedPoiId === next.selectedPoiId &&
+    prev.history.length === next.history.length &&
+    prev.incident?.active === next.incident?.active &&
+    prev.incident?.recovered === next.incident?.recovered &&
+    prev.incident?.recoveredAt === next.incident?.recoveredAt &&
+    prev.paused === next.paused
+  );
+});

@@ -73,6 +73,7 @@ export default function MissionCommandCenter() {
         frame={state.frame}
         status={state.status}
         replay={state.replay}
+        incident={state.incident}
         viewMode={state.viewMode}
         onViewModeChange={state.setViewMode}
         overlayMode={state.overlayMode}

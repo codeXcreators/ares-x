@@ -32,6 +32,67 @@ interface RightRailProps {
   onSelectLink: (link: LinkMetrics | null) => void;
 }
 
+const EventFeedRow = React.memo(function EventFeedRow({
+  evt,
+  count,
+  isExpanded,
+  onToggle,
+}: {
+  evt: EventLogEntry;
+  count: number;
+  isExpanded: boolean;
+  onToggle: () => void;
+}) {
+  const dotColor =
+    evt.severity === "danger"
+      ? STATUS_COLORS.outage
+      : evt.severity === "warning"
+      ? STATUS_COLORS.degraded
+      : evt.severity === "success"
+      ? STATUS_COLORS.healthy
+      : "var(--color-fg)";
+
+  const normalizedTitle = evt.title
+    .replaceAll("_", " ")
+    .replace(/uav[_\s-]?(\d+)/gi, (_, n) => `UAV_${n.padStart(2, "0")}`);
+
+  const normalizedDesc = evt.description?.replace(/uav[_\s-]?(\d+)/gi, (_, n) =>
+    `UAV_${n.padStart(2, "0")}`
+  );
+
+  return (
+    <div
+      onClick={onToggle}
+      className="py-2 hover:bg-white/[0.03] transition-colors cursor-pointer"
+    >
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="h-1.5 w-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: dotColor }}
+          />
+          <span className="text-fg font-sans font-medium text-xs truncate">
+            {normalizedTitle}
+          </span>
+          {count > 1 && (
+            <span className="px-1 rounded-[2px] border border-rule text-dim font-mono text-xs shrink-0">
+              ×{count}
+            </span>
+          )}
+        </div>
+        <span className="text-xs text-dim shrink-0">
+          T+{evt.timestamp.toFixed(1)}s
+        </span>
+      </div>
+      {isExpanded && normalizedDesc && (
+        <p className="mt-1.5 text-xs text-dim font-sans leading-relaxed pl-3">
+          {normalizedDesc}
+        </p>
+      )}
+    </div>
+  );
+});
+
 const nodeName = (id: string) => {
   if (id === "__gcs__" || id === "GCS") return "GCS";
   const num = id.replace(/[^0-9]/g, "");
@@ -79,6 +140,23 @@ export function RightRail({
       .slice(-25)
       .flatMap((f) => (f.uavs[uavId] ? [Math.round(f.uavs[uavId].end_to_end_pdr * 100)] : []));
   }, [frames, uavId]);
+
+  const reversedEvents = useMemo(() => {
+    const rev = [...events].reverse();
+    const coalesced: Array<{ evt: EventLogEntry; count: number }> = [];
+    for (const evt of rev) {
+      const prev = coalesced.at(-1);
+      const sameType = (prev?.evt.event_type ?? prev?.evt.title) === (evt.event_type ?? evt.title);
+      const sameSubjects = (prev?.evt.source ?? "") === (evt.source ?? "");
+      if (prev && sameType && sameSubjects) {
+        prev.count += 1;
+      } else {
+        coalesced.push({ evt, count: 1 });
+      }
+      if (coalesced.length >= 50) break;
+    }
+    return coalesced;
+  }, [events]);
 
   // ----------------------------------------------------
   // STATE C: INSPECTOR MODE
@@ -526,8 +604,6 @@ export function RightRail({
     (u) => u.role !== "FAILED" && u.role !== "RTB"
   ).length;
 
-  const reversedEvents = [...events].reverse().slice(0, 50);
-
   return (
     <aside className="w-full xl:w-[360px] h-full shrink-0 border-l border-rule bg-bg flex flex-col overflow-y-auto select-none p-3 space-y-4">
       {/* 1. Overall Competition Score & Challenge Weights */}
@@ -649,57 +725,20 @@ export function RightRail({
         </div>
       </div>
 
-      {/* 4. Live Event Feed (Newest first, severity dot, T+ time, hairline dividers only) */}
+      {/* 4. Live Event Feed (Newest first, coalesced consecutive identical events, severity dot, hairline dividers) */}
       <div className="space-y-2">
         <SectionLabel as="h2">Live Event Feed ({events.length})</SectionLabel>
         <div className="divide-y divide-rule/60 font-mono text-xs">
-          {reversedEvents.map((evt, idx) => {
+          {reversedEvents.map(({ evt, count }, idx) => {
             const key = evt.seq ?? idx;
-            const isExpanded = expandedEventSeq === key;
-            const dotColor =
-              evt.severity === "danger"
-                ? STATUS_COLORS.outage
-                : evt.severity === "warning"
-                ? STATUS_COLORS.degraded
-                : evt.severity === "success"
-                ? STATUS_COLORS.healthy
-                : "var(--color-fg)";
-
-            // Normalize any embedded UAV ids like uav_01, uav-3 -> UAV_03
-            const normalizedTitle = evt.title
-              .replaceAll("_", " ")
-              .replace(/uav[_\s-]?(\d+)/gi, (_, n) => `UAV_${n.padStart(2, "0")}`);
-
-            const normalizedDesc = evt.description?.replace(/uav[_\s-]?(\d+)/gi, (_, n) =>
-              `UAV_${n.padStart(2, "0")}`
-            );
-
             return (
-              <div
+              <EventFeedRow
                 key={key}
-                onClick={() => setExpandedEventSeq(isExpanded ? null : key)}
-                className="py-2 hover:bg-white/[0.03] transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="h-1.5 w-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: dotColor }}
-                    />
-                    <span className="text-fg font-sans font-medium text-xs truncate">
-                      {normalizedTitle}
-                    </span>
-                  </div>
-                  <span className="text-xs text-dim shrink-0">
-                    T+{evt.timestamp.toFixed(1)}s
-                  </span>
-                </div>
-                {isExpanded && normalizedDesc && (
-                  <p className="mt-1.5 text-xs text-dim font-sans leading-relaxed pl-3">
-                    {normalizedDesc}
-                  </p>
-                )}
-              </div>
+                evt={evt}
+                count={count}
+                isExpanded={expandedEventSeq === key}
+                onToggle={() => setExpandedEventSeq(expandedEventSeq === key ? null : key)}
+              />
             );
           })}
 
