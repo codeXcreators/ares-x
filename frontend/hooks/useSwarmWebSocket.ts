@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import type { SwarmState } from "@/types/swarm";
 
 export function backendUrl(path: string) {
-  const base = process.env.NEXT_PUBLIC_ARES_API
-    ?? `${window.location.protocol}//${window.location.hostname}:8000`;
+  const base = process.env.NEXT_PUBLIC_ARES_API?.trim()
+    || `${window.location.protocol}//${window.location.hostname}:8000`;
   return new URL(path, base);
 }
 

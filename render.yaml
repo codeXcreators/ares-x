@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: ares-x-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn ares.server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: ARES_FLIGHT
+        value: kinematic
