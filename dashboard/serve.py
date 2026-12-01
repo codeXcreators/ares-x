@@ -17,7 +17,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 if __name__ == "__main__":
-    port = int(os.environ.get("ARES_PORT", 8000))
+    port = int(os.environ.get("PORT") or os.environ.get("ARES_PORT", 8000))
     host = os.environ.get("ARES_HOST", "0.0.0.0")
     print(f"Starting ARES-X Live Autonomy Simulation Server on http://localhost:{port}")
     print(f"WebSocket endpoint: ws://localhost:{port}/ws")

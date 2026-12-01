@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Big_Shoulders, Instrument_Sans } from "next/font/google";
+import { Big_Shoulders, Instrument_Sans, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
 const bigShoulders = Big_Shoulders({
@@ -17,6 +17,13 @@ const instrumentSans = Instrument_Sans({
   display: "swap",
 });
 
+const geistMono = Geist_Mono({
+  variable: "--font-mono",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  display: "swap",
+});
+
 export const metadata: Metadata = {
   title: "ARES-X: break the swarm",
   description: "A drone swarm that repairs its own radio link. Built for the UAV-X Resilient BVLOS Swarm Challenge, PUSHPAK Grand Challenge 2026, Techfest IIT Bombay.",
@@ -27,9 +34,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${bigShoulders.variable} ${instrumentSans.variable} h-full antialiased`}
+      className={`${bigShoulders.variable} ${instrumentSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body suppressHydrationWarning className="min-h-full flex flex-col bg-[#09090d] text-[#ece6df]">
+      <body suppressHydrationWarning className="min-h-full flex flex-col bg-bg text-fg">
         {children}
       </body>
     </html>

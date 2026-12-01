@@ -2,7 +2,8 @@
 
 import React, { useRef, useEffect, useState } from "react";
 import { UAVState, EventLogEntry } from "@/types/swarm";
-import { Activity, Radio, AlertTriangle } from "lucide-react";
+import { Activity } from "lucide-react";
+import { STATUS_COLORS } from "@/lib/status";
 
 interface TelemetryScopeProps {
   selectedUavId: string | null;
@@ -37,7 +38,10 @@ export default function TelemetryScope({
   const bufferRef = useRef<SamplePoint[]>([]);
   const lastTimeRef = useRef<number>(-1);
   const eventsRef = useRef<EventLogEntry[]>(events);
-  eventsRef.current = events;
+
+  useEffect(() => {
+    eventsRef.current = events;
+  }, [events]);
 
   // Signal channel toggles
   const [showVx, setShowVx] = useState(true);
@@ -102,7 +106,7 @@ export default function TelemetryScope({
       ctx.scale(dpr, dpr);
 
       // Background
-      ctx.fillStyle = "#020617"; // slate-950
+      ctx.fillStyle = STATUS_COLORS.bg;
       ctx.fillRect(0, 0, width, height);
 
       // Grid lines
@@ -112,14 +116,14 @@ export default function TelemetryScope({
       const plotH = height - paddingY * 2;
       const zeroY = paddingY + plotH / 2;
 
-      ctx.strokeStyle = "rgba(51, 65, 85, 0.4)"; // slate-700
+      ctx.strokeStyle = "rgba(236, 230, 223, 0.14)";
       ctx.lineWidth = 1;
 
       // Horizontal grid & labels (-10 to +10 m/s scale)
       const maxVal = 10.0;
       const ySteps = [-10, -5, 0, 5, 10];
-      ctx.font = "9px monospace";
-      ctx.fillStyle = "#64748b"; // slate-500
+      ctx.font = "12px monospace";
+      ctx.fillStyle = STATUS_COLORS.dim;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
 
@@ -127,7 +131,7 @@ export default function TelemetryScope({
         const y = zeroY - (val / maxVal) * (plotH / 2);
         ctx.beginPath();
         ctx.setLineDash(val === 0 ? [] : [3, 4]);
-        ctx.strokeStyle = val === 0 ? "rgba(100, 116, 139, 0.7)" : "rgba(30, 41, 59, 0.8)";
+        ctx.strokeStyle = val === 0 ? "rgba(236, 230, 223, 0.35)" : "rgba(236, 230, 223, 0.12)";
         ctx.moveTo(paddingX, y);
         ctx.lineTo(paddingX + plotW, y);
         ctx.stroke();
@@ -137,7 +141,7 @@ export default function TelemetryScope({
 
       const pts = bufferRef.current;
       if (pts.length < 2) {
-        ctx.fillStyle = "#64748b";
+        ctx.fillStyle = STATUS_COLORS.dim;
         ctx.textAlign = "center";
         ctx.font = "12px monospace";
         ctx.fillText("Buffering telemetry stream (10 Hz)...", width / 2, height / 2);
@@ -160,7 +164,7 @@ export default function TelemetryScope({
       if (recentDynEvents.length > 0) {
         // Draw last event vertical line
         const eventX = paddingX + plotW * 0.7; // approximate visual injection marker
-        ctx.strokeStyle = "rgba(245, 158, 11, 0.7)"; // amber-500
+        ctx.strokeStyle = STATUS_COLORS.degraded;
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
@@ -169,15 +173,15 @@ export default function TelemetryScope({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = "#f59e0b";
-        ctx.font = "bold 9px monospace";
+        ctx.fillStyle = STATUS_COLORS.degraded;
+        ctx.font = "bold 12px monospace";
         ctx.textAlign = "center";
         ctx.fillText("▲ DYNAMICS_CHANGE", eventX, paddingY - 8);
       }
 
-      // 1. Draw Vx (Rose / Red)
+      // 1. Draw Vx
       if (showVx) {
-        ctx.strokeStyle = "#f43f5e";
+        ctx.strokeStyle = STATUS_COLORS.danger;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         pts.forEach((p, i) => {
@@ -189,9 +193,9 @@ export default function TelemetryScope({
         ctx.stroke();
       }
 
-      // 2. Draw Vy (Emerald / Green)
+      // 2. Draw Vy
       if (showVy) {
-        ctx.strokeStyle = "#10b981";
+        ctx.strokeStyle = STATUS_COLORS.healthy;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         pts.forEach((p, i) => {
@@ -203,9 +207,9 @@ export default function TelemetryScope({
         ctx.stroke();
       }
 
-      // 3. Draw Vz (Cyan)
+      // 3. Draw Vz
       if (showVz) {
-        ctx.strokeStyle = "#06b6d4";
+        ctx.strokeStyle = STATUS_COLORS.fg;
         ctx.lineWidth = 2.0;
         ctx.beginPath();
         pts.forEach((p, i) => {
@@ -217,9 +221,9 @@ export default function TelemetryScope({
         ctx.stroke();
       }
 
-      // 4. Draw Commanded Accel u_z (Amber dashed)
+      // 4. Draw Commanded Accel u_z
       if (showAz) {
-        ctx.strokeStyle = "#f59e0b";
+        ctx.strokeStyle = STATUS_COLORS.hot;
         ctx.lineWidth = 1.2;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -234,7 +238,7 @@ export default function TelemetryScope({
       }
 
       // Time axis label
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = STATUS_COLORS.dim;
       ctx.textAlign = "left";
       ctx.fillText("-10.0 s", paddingX, paddingY + plotH + 16);
       ctx.textAlign = "right";
@@ -250,29 +254,33 @@ export default function TelemetryScope({
     };
   }, [showVx, showVy, showVz, showAz]);
 
-  const latest = bufferRef.current[bufferRef.current.length - 1];
+  const latest = currentUav
+    ? {
+        vx: currentUav.velocity?.[0] ?? 0,
+        vy: currentUav.velocity?.[1] ?? 0,
+        vz: currentUav.velocity?.[2] ?? 0,
+        az: currentUav.command_accel?.[2] ?? 0,
+      }
+    : null;
 
   return (
-    <div className={`w-full bg-slate-950 rounded-xl border border-slate-800 p-4 flex flex-col gap-3 ${className || ""}`}>
+    <div className={`w-full bg-bg p-3 flex flex-col gap-3 ${className || ""}`}>
       {/* Scope Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-2">
         <div className="flex items-center gap-2">
-          <Activity className="text-cyan-400" size={18} />
-          <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider font-mono">
-            Signal Oscilloscope (10-Second Kinematic & Control Buffer)
+          <Activity className="text-fg" size={16} />
+          <h3 className="text-xs font-bold text-fg uppercase tracking-wider font-mono">
+            Signal Oscilloscope (10s Buffer · 10 Hz)
           </h3>
-          <span className="text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            100 Samples &bull; 10 Hz
-          </span>
         </div>
 
         {/* Selected UAV Dropdown */}
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono text-slate-400 uppercase">Target:</span>
+          <span className="text-xs font-mono text-dim uppercase">Target:</span>
           <select
             value={activeUavId}
             onChange={e => onSelectUav(e.target.value)}
-            className="bg-slate-900 border border-slate-700 text-cyan-300 text-xs font-mono font-bold rounded-lg px-2 py-1 focus:outline-none focus:border-cyan-500"
+            className="bg-bg border border-rule text-fg text-xs font-mono font-bold rounded-[2px] px-2 py-1"
           >
             {Object.keys(uavs).map(id => (
               <option key={id} value={id}>
@@ -284,56 +292,52 @@ export default function TelemetryScope({
       </div>
 
       {/* Signal Channel Toggles & Real-Time Readouts */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/60 p-2 rounded-lg border border-slate-800 text-xs font-mono">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-2 text-xs font-mono">
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1.5 cursor-pointer text-rose-400 font-bold select-none">
+          <label className="flex items-center gap-1.5 cursor-pointer font-semibold select-none" style={{ color: STATUS_COLORS.danger }}>
             <input
               type="checkbox"
               checked={showVx}
               onChange={e => setShowVx(e.target.checked)}
-              className="accent-rose-500 rounded"
+              className="accent-hot"
             />
-            v_x: <span className="text-slate-200">{latest ? latest.vx.toFixed(1) : "0.0"} m/s</span>
+            v_x: <span className="text-fg">{latest ? latest.vx.toFixed(1) : "0.0"} m/s</span>
           </label>
 
-          <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 font-bold select-none">
+          <label className="flex items-center gap-1.5 cursor-pointer font-semibold select-none" style={{ color: STATUS_COLORS.healthy }}>
             <input
               type="checkbox"
               checked={showVy}
               onChange={e => setShowVy(e.target.checked)}
-              className="accent-emerald-500 rounded"
+              className="accent-hot"
             />
-            v_y: <span className="text-slate-200">{latest ? latest.vy.toFixed(1) : "0.0"} m/s</span>
+            v_y: <span className="text-fg">{latest ? latest.vy.toFixed(1) : "0.0"} m/s</span>
           </label>
 
-          <label className="flex items-center gap-1.5 cursor-pointer text-cyan-400 font-bold select-none">
+          <label className="flex items-center gap-1.5 cursor-pointer font-semibold select-none text-fg">
             <input
               type="checkbox"
               checked={showVz}
               onChange={e => setShowVz(e.target.checked)}
-              className="accent-cyan-500 rounded"
+              className="accent-hot"
             />
-            v_z: <span className="text-slate-200">{latest ? latest.vz.toFixed(1) : "0.0"} m/s</span>
+            v_z: <span className="text-fg">{latest ? latest.vz.toFixed(1) : "0.0"} m/s</span>
           </label>
 
-          <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 font-bold select-none">
+          <label className="flex items-center gap-1.5 cursor-pointer font-semibold select-none text-hot">
             <input
               type="checkbox"
               checked={showAz}
               onChange={e => setShowAz(e.target.checked)}
-              className="accent-amber-500 rounded"
+              className="accent-hot"
             />
-            cmd a_z: <span className="text-slate-200">{latest ? latest.az.toFixed(1) : "0.0"} m/s²</span>
+            cmd a_z: <span className="text-fg">{latest ? latest.az.toFixed(1) : "0.0"} m/s²</span>
           </label>
-        </div>
-
-        <div className="text-[10px] text-slate-500 font-mono">
-          Canvas 2D @ 60 FPS (zero React render overhead)
         </div>
       </div>
 
       {/* Oscilloscope Canvas */}
-      <div className="w-full h-[220px] rounded-lg overflow-hidden border border-slate-800 bg-slate-950 relative">
+      <div className="w-full flex-1 min-h-[240px] border border-rule rounded-[2px] overflow-hidden bg-bg relative">
         <canvas
           ref={canvasRef}
           className="w-full h-full block"

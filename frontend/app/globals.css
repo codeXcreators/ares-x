@@ -1,65 +1,80 @@
 @import "tailwindcss";
 
 @theme {
+  /* Surface & Core Palette */
   --color-bg: #09090d;
   --color-fg: #ece6df;
   --color-dim: #8d8892;
   --color-rule: rgba(236, 230, 223, 0.16);
+  --color-hairline: rgba(236, 230, 223, 0.16);
+
+  /* Accents */
   --color-hot: #fb8761;
+  --color-accent: #fb8761;
+  --color-secondary: #b5367a;
   --color-deep: #b5367a;
   --color-cream: #fcfdbf;
 
+  /* Status Palette */
+  --color-status-healthy: #6fcf97;
+  --color-status-degraded: #f2c94c;
+  --color-status-outage: #eb5757;
+  --color-status-failed: #eb5757;
+  --color-healthy: #6fcf97;
+  --color-degraded: #f2c94c;
+  --color-danger: #eb5757;
+  --color-status-relay: #fcfdbf;
+  --color-status-backup-relay: #b39ddb;
+  --color-status-surveyor: #ece6df;
+  --color-status-rtb: rgba(251, 135, 97, 0.7);
+
+  /* Next.js standard aliases */
   --color-background: #09090d;
   --color-foreground: #ece6df;
 
-  --font-display: var(--font-big-shoulders), sans-serif;
-  --font-body: var(--font-instrument), sans-serif;
+  /* Typography */
+  --font-display: var(--font-big-shoulders), "Big Shoulders Display", "Arial Narrow", sans-serif;
+  --font-body: var(--font-instrument), "Instrument Sans", system-ui, sans-serif;
   --font-sans: var(--font-instrument), "Instrument Sans", system-ui, sans-serif;
-  --font-mono: "Geist Mono", "Cascadia Code", Consolas, monospace;
+  --font-mono: var(--font-mono), "Geist Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Radii (2-4px) */
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
 }
 
 @layer base {
-  :root {
-    --bg: #09090d;
-    --fg: #ece6df;
-    --dim: #8d8892;
-    --hot: #fb8761;
-    --deep: #b5367a;
-    --cream: #fcfdbf;
-    --rule: rgba(236, 230, 223, 0.16);
-    --background: #09090d;
-    --foreground: #ece6df;
-    color-scheme: dark;
-  }
-
   * {
     box-sizing: border-box;
     margin: 0;
   }
 
   body {
-    background-color: var(--bg);
-    color: var(--fg);
-    font-family: var(--font-instrument), "Instrument Sans", system-ui, sans-serif;
+    background-color: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-body);
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
-    line-height: 1.6;
+    line-height: 1.5;
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
+    color-scheme: dark;
   }
 
   ::selection {
-    background: #fb8761;
-    color: #09090d;
+    background: var(--color-hot);
+    color: var(--color-bg);
   }
 
   :focus-visible {
-    outline: 3px solid #fb8761;
-    outline-offset: 3px;
+    outline: 2px solid var(--color-hot);
+    outline-offset: 2px;
   }
 }
 
 .big {
-  font-family: var(--font-big-shoulders), "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  font-family: var(--font-display);
   font-weight: 900;
   text-transform: uppercase;
   line-height: 0.84;
@@ -72,5 +87,13 @@
   }
   100% {
     transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
