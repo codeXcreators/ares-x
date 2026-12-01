@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ares-accent" x1="21" y1="36" x2="43" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fb8761" />
+      <stop offset="100%" stop-color="#b5367a" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#09090d" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="12.5" stroke="#ece6df" stroke-opacity="0.16" stroke-width="1.5" />
+  <!-- Tactical corner reticle ticks -->
+  <path d="M10 17 V10 H17 M47 10 H54 V17 M10 47 V54 H17 M47 54 H54 V47" stroke="#ece6df" stroke-opacity="0.26" stroke-width="1.5" stroke-linecap="square" />
+  <!-- Wingman swarm formation echoes -->
+  <path d="M13 28 L19 18 L21 21 L16 29 Z" fill="#ece6df" fill-opacity="0.28" />
+  <path d="M51 28 L45 18 L43 21 L48 29 Z" fill="#ece6df" fill-opacity="0.28" />
+  <!-- Outer delta "A" stealth wing -->
+  <path d="M32 10 L52 50 H42.5 L32 28.5 L21.5 50 H12 Z" fill="#ece6df" />
+  <!-- Dual-tone hot-orange -> magenta swarm vector crossbar -->
+  <path d="M21 36 L32 42 L43 36 L39.5 43.5 L32 47.5 L24.5 43.5 Z" fill="url(#ares-accent)" />
+  <!-- Apex sensor / lead vector -->
+  <path d="M32 18.5 L35.8 27 L32 25.2 L28.2 27 Z" fill="#fb8761" />
+  <!-- Healthy mesh lock diamond -->
+  <polygon points="32,49.5 34.5,52 32,54.5 29.5,52" fill="#6fcf97" />
+</svg>

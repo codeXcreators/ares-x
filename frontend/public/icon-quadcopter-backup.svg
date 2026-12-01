@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="12" fill="#09090d" />
+  <rect x="2" y="2" width="60" height="60" rx="10" stroke="#ece6df" stroke-opacity="0.16" stroke-width="1.5" />
+  <!-- Rotor sweep rings -->
+  <circle cx="17" cy="17" r="9.5" stroke="#fb8761" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="10 4" />
+  <circle cx="47" cy="17" r="9.5" stroke="#fb8761" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="10 4" />
+  <circle cx="17" cy="47" r="9.5" stroke="#fb8761" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="10 4" />
+  <circle cx="47" cy="47" r="9.5" stroke="#fb8761" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="10 4" />
+  <!-- X-frame arms -->
+  <path d="M17 17 L47 47 M47 17 L17 47" stroke="#ece6df" stroke-width="3.2" stroke-linecap="round" />
+  <!-- Motor hubs -->
+  <circle cx="17" cy="17" r="3.4" fill="#ece6df" />
+  <circle cx="47" cy="17" r="3.4" fill="#ece6df" />
+  <circle cx="17" cy="47" r="3.4" fill="#ece6df" />
+  <circle cx="47" cy="47" r="3.4" fill="#ece6df" />
+  <circle cx="17" cy="17" r="1.4" fill="#fb8761" />
+  <circle cx="47" cy="17" r="1.4" fill="#fb8761" />
+  <circle cx="17" cy="47" r="1.4" fill="#fb8761" />
+  <circle cx="47" cy="47" r="1.4" fill="#fb8761" />
+  <!-- Fuselage -->
+  <rect x="26" y="21" width="12" height="22" rx="4" fill="#09090d" stroke="#ece6df" stroke-width="2.2" />
+  <!-- Forward sensor / canopy -->
+  <path d="M28.5 24 H35.5 L34 31 H30 Z" fill="#fb8761" />
+  <circle cx="32" cy="36.5" r="1.8" fill="#6fcf97" />
+</svg>
